@@ -176,6 +176,7 @@ main {
   font-variant-numeric: tabular-nums;
 }
 .term { display: inline-flex; align-items: center; gap: 6px; }
+p.term { display: flex; }
 
 .card {
   background:
@@ -347,7 +348,7 @@ button.open, button.list-hit {
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .mini .k { font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); font-weight: 750; }
 .mini .v { margin-top: 6px; font-size: 15px; letter-spacing: -0.02em; }
-.chart { width: 100%; height: auto; display: block; }
+.chart { width: 100%; max-width: 680px; height: auto; display: block; }
 .chart-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; margin-bottom: 8px; }
 .chart-top .num { font-size: 28px; }
 .chart-meta { margin-top: 6px; color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; gap: 8px; }
