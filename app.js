@@ -1,793 +1,389 @@
-/* Layar D3RS. Membaca repository dan berkas teks. Tidak mengirim data ke luar. */
+/* D3RS v0.4.0 UI: satu layar + bottom sheet. PAPER MODE. Tidak ada kode wallet di file ini. */
 (function () {
-  const repo = window.D3RS.repository;
-  const PACKS = window.D3RS_STRINGS;
-  function loadLang() {
-    try {
-      const saved = localStorage.getItem("d3rs.lang");
-      if (saved === "en" || saved === "id") return saved;
-    } catch (err) { /* keep the default */ }
-    return "id";
-  }
-  let lang = loadLang();
-  let S = PACKS[lang] || PACKS.id;
-  let openHelpId = null;
-  const app = document.getElementById("app");
-  const header = document.getElementById("header");
-  const main = document.getElementById("main");
-  const halt = document.getElementById("halt");
-  const sheet = document.getElementById("sheet");
-  const STORE = "d3rs.visualToggles";
-  const MONTHS_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-  const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const PILL = {
-    "STRONG CANDIDATE": "strong",
-    WATCHLIST: "watch",
-    "HIGH RISK": "risk",
-    REJECT: "reject",
-    "INSUFFICIENT DATA": "insuf",
-    OK: "ok",
-    DEGRADED: "degraded",
-    DOWN: "down",
-    "NOT CONNECTED": "offline",
-    DONE: "done",
-    PENDING: "pending",
-    BLOCKED: "blocked",
-    "NOT TESTED": "untested",
-    BUY: "buy",
-    SELL: "sell",
-    "NO TRADE": "insuf",
-    VETO: "veto",
-    SIMULATED: "sim",
-    OPEN: "watch",
-    CLOSED: "reject",
-  };
-  const TONE = {
-    "STRONG CANDIDATE": "tone-strong",
-    WATCHLIST: "tone-watch",
-    "HIGH RISK": "tone-risk",
-    REJECT: "tone-reject",
-    "INSUFFICIENT DATA": "tone-insuf",
-    BUY: "tone-good",
-    SELL: "tone-bad",
-    "NO TRADE": "tone-flat",
-  };
-  const CLASS_HELP = {
-    "STRONG CANDIDATE": "strong",
-    WATCHLIST: "watch",
-    "HIGH RISK": "risk",
-    REJECT: "reject",
-    "INSUFFICIENT DATA": "insuf",
-  };
-  const FACTOR_HELP = {
-    "Smart Money": "smart",
-    Liquidity: "liquidity",
-    "Volume & Momentum": "volume",
-    "Holder Distribution": "holders",
-    "Contract Security": "contract",
-  };
-  const AGENT_HELP = ["scout", "analyst", "smartagent", "riskguard", "debate", "performance"];
-  const AGENT_ROLE = ["scout", "analyst", "smart", "risk", "debate", "report"];
-  const SOL_FILTERS = [
-    ["all", "Semua"],
-    ["strong", "Menarik"],
-    ["watch", "Pantau"],
-    ["risk", "Risiko"],
-    ["reject", "Tidak"],
-    ["insufficient", "Kurang"],
-  ];
-  const XAU_FILTERS = [
-    ["all", "Semua"],
-    ["buy", "Beli"],
-    ["sell", "Jual"],
-    ["flat", "Diam"],
-    ["open", "Terbuka"],
-    ["closed", "Tutup"],
-  ];
+  "use strict";
+  const $ = function (id) { return document.getElementById(id); };
+  const META = window.D3CORE_META, STR = window.D3STR;
+  const core = new D3Core();
+  let sheetStack = [], scanFilter = "Semua", lastTape = "", eqShown = null, eqAnim = null, resetArmed = 0;
 
-  const state = {
-    tab: "home",
-    solanaId: null,
-    journalId: null,
-    journalEngine: "solana",
-    journalFilter: "all",
-    timeframe: "M15",
-    stage3Note: false,
-    solanaSection: "ringkas",
-    solanaRange: "hari",
-    toggles: loadToggles(),
-  };
-  let lastScreen = "";
-
-  function loadToggles() {
-    const base = { solanaEngine: true, xauEngine: true, paperEntries: false, emergencyHalt: false };
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORE) || "null");
-      if (saved && typeof saved === "object") return Object.assign(base, saved);
-    } catch (err) { /* biarkan di memori */ }
-    return base;
-  }
-  function saveToggles() {
-    try { localStorage.setItem(STORE, JSON.stringify(state.toggles)); } catch (err) { /* mode pribadi */ }
-  }
-  function esc(value) {
-    return String(value).replace(/[&<>"']/g, function (ch) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
-    });
-  }
-  function L(key) {
-    return S.labels[key] != null ? S.labels[key] : String(key);
-  }
-  function pill(code) {
-    return '<span class="pill ' + (PILL[code] || "pending") + '">' + esc(L(code)) + "</span>";
-  }
-  function helpBtn(id) {
-    const item = S.glossary[id];
-    const name = item ? item.title : id;
-    return '<button type="button" class="help" data-action="help" data-help="' + id + '" aria-label="Bantuan: ' + esc(name) + '">?</button>';
-  }
-  function section(title, helpId, mark) {
-    return '<h2 class="section"><i class="mark ' + (mark || "") + '"></i><span>' + esc(title) + "</span>" + (helpId ? helpBtn(helpId) : "") + "</h2>";
-  }
-  function formatNum(value) {
-    const locale = lang === "en" ? "en-US" : "id-ID";
-    return new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value));
-  }
-  function formatMoneyString(value) {
-    const raw = String(value == null ? "" : value).trim();
-    if (!raw || raw === "—" || raw === "-") return "—";
-    const n = Number(raw.replace(/,/g, ""));
-    return Number.isFinite(n) ? formatNum(n) : L(raw);
-  }
-  function formatWhen(value) {
-    const match = String(value).match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
-    if (!match) return String(value);
-    const month = (lang === "en" ? MONTHS_EN : MONTHS_ID)[Number(match[2]) - 1];
-    if (lang === "en") return month + " " + Number(match[3]) + ", " + match[1] + ", " + match[4] + ":" + match[5] + " UTC";
-    return Number(match[3]) + " " + month + " " + match[1] + ", " + match[4] + "." + match[5] + " UTC";
-  }
-  function formatConf(raw) {
-    const parts = String(raw).split("·");
-    const num = lang === "en" ? parts[0].trim() : parts[0].trim().replace(".", ",");
-    const word = (parts[1] || "").trim();
-    return num + (word ? " · " + L(word) : "");
-  }
-  function endnote() {
-    return '<p class="endnote">' + esc(S.ui.endnote) + "</p>";
-  }
-  function big(value, extra) {
-    return '<span class="num ' + (extra || "") + '" data-n="' + value + '">' + formatNum(value) + "</span>";
-  }
-  function signed(value) {
-    const sign = value > 0 ? "+" : "";
-    return '<span class="num ' + (value >= 0 ? "up" : "down") + '" data-n="' + value + '" data-sign="' + (value > 0 ? "1" : "0") + '">' + sign + formatNum(value) + "</span>";
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function usd(x, d) { if (x == null || !isFinite(x)) return "UNKNOWN"; return (x < 0 ? "-$" : "$") + Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: d == null ? 2 : d, maximumFractionDigits: d == null ? 2 : d }); }
+  function big(x) { if (x == null || !isFinite(x)) return "UNKNOWN"; const a = Math.abs(x); return a >= 1e9 ? "$" + (x / 1e9).toFixed(2) + "B" : a >= 1e6 ? "$" + (x / 1e6).toFixed(2) + "M" : a >= 1e3 ? "$" + (x / 1e3).toFixed(1) + "K" : "$" + x.toFixed(0); }
+  function price(x) { if (x == null || !isFinite(x)) return "UNKNOWN"; if (x >= 1) return "$" + x.toFixed(x >= 100 ? 2 : 4); const s = x.toPrecision(4); return "$" + (Number(s) < 1e-6 ? Number(s).toExponential(3) : s); }
+  function pct(x, d) { if (x == null || !isFinite(x)) return "UNKNOWN"; return (x >= 0 ? "+" : "") + x.toFixed(d == null ? 2 : d) + "%"; }
+  function cls(x) { return x == null ? "flat" : x > 0.0001 ? "up" : x < -0.0001 ? "down" : "flat"; }
+  function hhmm(t) { const d = new Date(t); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
+  function ago(t) { const s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 60 ? s + " dtk" : s < 3600 ? Math.round(s / 60) + " mnt" : Math.round(s / 3600) + " jam"; }
+  function chipCls(s) { return { "HOLDING (SIMULATED)": "s-hold", "PAPER BUY": "s-buy", "PAPER SELL": "s-sell", "HIGH RISK": "s-risk", "WATCHLIST": "s-watch", "ANALYZING": "s-work", "RUG CHECK": "s-work", "SCANNING": "s-work" }[s] || ""; }
+  function chip(s) { return '<span class="chip ' + chipCls(s) + '">' + esc(s) + "</span>"; }
+  function lab(l) { return '<span class="chip l-' + esc(l) + '">' + esc(l) + "</span>"; }
+  function toast(msg, kind) {
+    const el = document.createElement("div");
+    el.className = "toast " + (kind || ""); el.textContent = msg;
+    $("toasts").appendChild(el);
+    setTimeout(function () { el.remove(); }, 4200);
   }
 
-  function parseHash() {
-    const parts = (location.hash || "#/").replace(/^#/, "").split("/").filter(Boolean);
-    const head = parts[0] || "home";
-    if (head === "solana") return { tab: "solana", solanaId: parts[1] || null, journalId: null };
-    if (head === "xau") return { tab: "xau", solanaId: null, journalId: null };
-    if (head === "journal") return { tab: "journal", solanaId: null, journalId: parts[1] || null };
-    if (head === "settings") return { tab: "settings", solanaId: null, journalId: null };
-    return { tab: "home", solanaId: null, journalId: null };
+  /* ---------- Home ---------- */
+  function setEquity(v) {
+    if (eqShown === null) { eqShown = v; $("equity").textContent = usd(v); return; }
+    if (Math.abs(v - eqShown) < 0.005) return;
+    const from = eqShown, to = v, t0 = performance.now();
+    eqShown = v; cancelAnimationFrame(eqAnim);
+    (function step(t) {
+      const k = Math.min(1, (t - t0) / 700), e = 1 - Math.pow(1 - k, 3);
+      $("equity").textContent = usd(from + (to - from) * e);
+      if (k < 1) eqAnim = requestAnimationFrame(step);
+    })(t0);
   }
-  function go(hash) {
-    if (location.hash !== hash) location.hash = hash;
-    applyHash();
-  }
-  function screenKey() {
-    return [state.tab, state.solanaId || "", state.journalId || "", state.journalEngine, state.journalFilter, state.timeframe, state.stage3Note ? "1" : "0", state.solanaSection, state.solanaRange].join("|");
-  }
-
-  function candleSvg(bars) {
-    const width = 320;
-    const height = 156;
-    const pad = 12;
-    let max = -Infinity;
-    let min = Infinity;
-    bars.forEach(function (bar) {
-      if (bar[1] > max) max = bar[1];
-      if (bar[2] < min) min = bar[2];
-    });
-    const span = max - min || 1;
-    const top = max + span * 0.1;
-    const bot = min - span * 0.1;
-    const range = top - bot;
-    const slot = (width - pad * 2) / bars.length;
-    const bodyW = Math.max(2.4, slot * 0.56);
-    const y = function (price) { return pad + ((top - price) / range) * (height - pad * 2); };
-    let lastDot = "";
-    const parts = bars.map(function (bar, index) {
-      const up = bar[3] >= bar[0];
-      const x = pad + index * slot + slot / 2;
-      const color = up ? "#3ddc97" : "#ff5d7a";
-      const yBody = y(Math.max(bar[0], bar[3]));
-      const bodyH = Math.max(1.4, y(Math.min(bar[0], bar[3])) - yBody);
-      if (index === bars.length - 1) {
-        lastDot = '<circle cx="' + x.toFixed(1) + '" cy="' + y(bar[3]).toFixed(1) + '" r="4.5" fill="' + color + '" class="tip-glow"/>';
-      }
-      return '<line x1="' + x.toFixed(1) + '" y1="' + y(bar[1]).toFixed(1) + '" x2="' + x.toFixed(1) + '" y2="' + y(bar[2]).toFixed(1) + '" stroke="' + color + '" stroke-width="1.2"/>' +
-        '<rect x="' + (x - bodyW / 2).toFixed(1) + '" y="' + yBody.toFixed(1) + '" width="' + bodyW.toFixed(1) + '" height="' + bodyH.toFixed(1) + '" rx="1" fill="' + (up ? color : "#1a1020") + '" stroke="' + color + '" stroke-width="1"/>';
-    });
-    return '<svg class="chart" viewBox="0 0 ' + width + " " + height + '" role="img" aria-label="Grafik harga tiruan">' + parts.join("") + lastDot + "</svg>";
-  }
-
-  function spark(values) {
-    const w = 320;
-    const h = 96;
-    const pad = 10;
-    const min = Math.min.apply(null, values);
-    const max = Math.max.apply(null, values);
-    const span = max - min || 1;
-    const pts = values.map(function (v, i) {
-      return [
-        pad + (i * (w - pad * 2)) / (values.length - 1),
-        pad + (1 - (v - min) / span) * (h - pad * 2),
-      ];
-    });
-    const d = pts.map(function (p, i) { return (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); }).join(" ");
-    const last = pts[pts.length - 1];
-    const area = d + " L " + last[0].toFixed(1) + " " + (h - 6) + " L " + pts[0][0].toFixed(1) + " " + (h - 6) + " Z";
-    return '<svg class="chart" viewBox="0 0 ' + w + " " + h + '" role="img" aria-label="Jejak dana tiruan"><path d="' + area + '" fill="rgba(61,220,151,0.16)"/><path d="' + d + '" fill="none" stroke="#3ddc97" stroke-width="2.4"/><circle class="tip-glow" cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="4.5" fill="#3ddc97"/></svg>';
-  }
-
-  function grokSvg() {
-    const nodes = [
-      [S.ui.nodeScout, "#3ee0ff"],
-      [S.ui.nodeMarket, "#4c8dff"],
-      [S.ui.nodeWallet, "#b794ff"],
-      [S.ui.nodeRisk, "#ff5d7a"],
-      [S.ui.nodeCheck, "#ffb020"],
-      [S.ui.nodeNote, "#3ddc97"],
-    ];
-    const cx = 160;
-    const cy = 112;
-    let body = "";
-    nodes.forEach(function (node, i) {
-      const ang = (-90 + i * 60) * Math.PI / 180;
-      const x = cx + Math.cos(ang) * 112;
-      const y = cy + Math.sin(ang) * 74;
-      body += '<path d="M' + x.toFixed(1) + " " + y.toFixed(1) + " Q 160 112 160 112" + '" fill="none" stroke="' + node[1] + '" stroke-width="1.3" stroke-dasharray="3 4" opacity="0.9"/>';
-      body += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="15" fill="#10182b" stroke="' + node[1] + '" stroke-width="2"/>';
-      body += '<text x="' + x.toFixed(1) + '" y="' + (y + 30).toFixed(1) + '" text-anchor="middle" fill="#d5deee" font-size="10">' + node[0] + "</text>";
-    });
-    return '<svg class="grok" viewBox="0 0 320 220" role="img" aria-label="GROK CORE">' + body +
-      '<circle cx="160" cy="112" r="34" fill="#1a1408" stroke="#e7c56a" stroke-width="2"/>' +
-      '<text x="160" y="108" text-anchor="middle" fill="#e7c56a" font-size="11" font-weight="700">GROK</text>' +
-      '<text x="160" y="122" text-anchor="middle" fill="#e7c56a" font-size="11" font-weight="700">CORE</text></svg>';
-  }
-
-  function headerHome() {
-    return '<div class="home-head"><img class="brand" src="logo-mark.png" alt="D3RS"><p class="page-kicker">' +
-      esc(S.ui.homeKicker) + '</p><p class="lede">' + esc(S.ui.homeLede) + "</p></div>";
-  }
-  function headerSimple(kicker, title) {
-    return '<p class="page-kicker">' + esc(kicker) + "</p><h1>" + esc(title) + "</h1>";
-  }
-  function headerBack(kicker, title) {
-    return '<div class="page-row"><button class="back" type="button" data-action="back">' + esc(S.ui.back) + "</button><div>" + headerSimple(kicker, title) + "</div></div>";
-  }
-
   function renderHome() {
-    const system = repo.system();
-    const alerts = repo.alerts();
-    header.innerHTML = headerHome();
-    const engines = system.engines.map(function (engine) {
-      const help = engine.id === "core" ? "core" : engine.id === "solana" ? "degraded" : "demo";
-      const extra = engine.extra
-        ? '<div class="extra"><span class="term">' + esc(L(engine.extra.label)) + helpBtn("stage3") + "</span>" + pill(engine.extra.status) + "</div>"
-        : "";
-      const foot = (engine.id === "solana" && !state.toggles.solanaEngine) || (engine.id === "xau" && !state.toggles.xauEngine)
-        ? '<p class="hint">' + esc(S.ui.deskFoot) + "</p>" : "";
-      return '<article class="card ' + esc(engine.accent) + '"><div class="health-top"><h2 class="term">' + esc(L(engine.name)) + helpBtn(help) + "</h2>" + pill(engine.status) +
-        '</div><p class="fresh">' + esc(S.ui.freshnessWord) + " " + esc(engine.freshness) + " · " + esc(S.prose.engine[engine.id]) + "</p>" + extra + foot + "</article>";
-    }).join("");
-    const fresh = system.freshness.map(function (row) {
-      return '<div class="feat"><span>' + esc(L(row.label)) + '<br><span class="hint">' + esc(formatWhen(row.at)) + "</span></span>" + pill(row.state) + "</div>";
-    }).join("");
-    const alertRows = alerts.map(function (alert) {
-      const engClass = alert.engine === "SOLANA" ? "eng-sol" : alert.engine === "XAUUSD" ? "eng-xau" : "eng-core";
-      const inner = '<span class="alert-engine ' + engClass + '">' + esc(alert.engine) + '</span><span class="alert-title">' + esc(S.prose.alert[alert.id]) + '</span><span class="alert-time">' + esc(alert.time) + "</span>";
-      if (alert.kind === "none") return '<div class="alert-row">' + inner + "</div>";
-      return '<button class="alert" type="button" data-action="alert" data-kind="' + esc(alert.kind) + '" data-ref="' + esc(alert.ref) + '">' + inner + "</button>";
-    }).join("");
-    const toggles = [
-      ["Solana research engine", state.toggles.solanaEngine],
-      ["XAUUSD research engine", state.toggles.xauEngine],
-      ["New paper entries", state.toggles.paperEntries],
-      ["Emergency halt", state.toggles.emergencyHalt],
-    ].map(function (row) {
-      return '<div class="feat"><span>' + esc(L(row[0])) + "</span><span>" + esc(row[1] ? S.labels.On : S.labels.Off) + "</span></div>";
-    }).join("");
-    main.innerHTML =
-      section(S.ui.health, "health", "c") + '<div class="stack">' + engines + "</div>" +
-      section(S.ui.freshness, "freshness", "") + '<article class="card">' + fresh + "</article>" +
-      section(S.ui.alerts, "", "y") + '<article class="card">' + alertRows + "</article>" +
-      section(S.ui.ledgers, "separate", "y") +
-      '<p class="callout">' + esc(S.prose.balance.separation) + "</p>" +
-      '<div class="stack mt10">' + balanceCard("sol", system.balances.paper, "paper", "12480") + balanceCard("xau", system.balances.demo, "demo", "50000") + "</div>" +
-      section(S.ui.toggles, "halt", "r") +
-      '<article class="card"><p class="hint">' + esc(S.ui.togglesHint) + "</p>" + toggles + "</article>" +
-      endnote();
-    document.title = "D3RS";
+    if (!core.engine) return;
+    const st = core.engine.stats(), dc = core.decisions();
+    setEquity(st.equity);
+    $("pnl-since").textContent = "PNL • SEJAK " + hhmm(st.startedAt);
+    const pp = $("pnl-pct"); pp.textContent = pct(st.pnlPct); pp.className = "pill " + cls(st.pnlPct);
+    const sol = core.sol && core.sol.priceUsd;
+    $("pnl-sol").textContent = sol ? (st.pnl >= 0 ? "+" : "") + (st.pnl / sol).toFixed(3) + " SOL" : "SOL: UNKNOWN";
+    $("pnl-sol").className = "num sub " + (sol ? cls(st.pnl) : "");
+    $("roi").textContent = "ROI " + st.roi.toFixed(2) + "x";
+    $("eq-note").textContent = "Saldo virtual " + usd(st.start, 0) + " · kas " + usd(st.cash);
+    if (st.best) { $("st-best").textContent = pct(st.best.pnlPct, 1); $("st-best").className = "v num " + cls(st.best.pnlPct); $("st-best-s").textContent = st.best.symbol; }
+    else { $("st-best").textContent = "—"; $("st-best").className = "v num"; $("st-best-s").textContent = "belum ada"; }
+    if (st.worst) { $("st-worst").textContent = pct(st.worst.pnlPct, 1); $("st-worst").className = "v num " + cls(st.worst.pnlPct); $("st-worst-s").textContent = st.worst.symbol; }
+    else { $("st-worst").textContent = "—"; $("st-worst").className = "v num"; $("st-worst-s").textContent = "belum ada"; }
+    $("st-win").textContent = st.winRate == null ? "—" : st.winRate.toFixed(0) + "%";
+    $("st-win-s").textContent = st.closedCount + " trade · " + st.open + " buka";
+    $("st-skip").textContent = String((dc["SKIPPED"] || 0) + (dc["HIGH RISK"] || 0));
+    $("st-skip-s").textContent = (dc["HIGH RISK"] || 0) + " high risk";
+    $("q-scan").textContent = String(core.tokens.size);
+    $("q-pos").textContent = String(st.open);
+    renderWalletBtn();
+    $("chart-dd").textContent = "Max DD " + st.maxDrawdownPct.toFixed(2) + "%";
+    renderCurve();
+    renderRun();
+    renderMeta();
+    renderDone();
+    renderTape();
+    renderDot();
   }
-
-  function balanceCard(accent, book, kind, amount) {
-    return '<article class="card balance ' + accent + '" data-balance="' + kind + '" data-amount="' + amount + '"><p class="who term">' +
-      esc(L(book.book)) + " · " + esc(book.engine) + helpBtn(kind) + '</p><p class="num">' + formatMoneyString(book.amount) +
-      '<span class="unit">' + esc(book.unit) + "</span></p><p class=\"hint\">" + esc(S.prose.balance[kind]) + "</p></article>";
+  function renderWalletBtn() {
+    const w = D3W.state();
+    $("q-wal").textContent = w.status === "CONNECTED" ? D3W.short(w.publicKey) : "Connect";
+    $("q-wal").className = "qn" + (w.status === "CONNECTED" ? " on" : "");
   }
-
-  function candidateButton(token, compact) {
-    const score = token.score == null ? "—" : String(token.score);
-    const per = token.score == null ? S.ui.incomplete : S.ui.per100;
-    if (compact) {
-      return '<button type="button" data-action="open-solana" data-id="' + esc(token.id) + '"><strong>' + esc(token.symbol) +
-        '</strong><div class="mono">' + esc(score) + '</div><div class="hint">' + esc(L(token.classification)) + "</div></button>";
+  function renderCurve() {
+    const c = core.engine.state.curve, W = 360, H = 110, svg = $("curve");
+    let pts = c.length >= 2 ? c : [c[0], { t: c[0].t + 1, e: c[0].e }];
+    let lo = Infinity, hi = -Infinity;
+    pts.forEach(function (p) { lo = Math.min(lo, p.e); hi = Math.max(hi, p.e); });
+    const pad = Math.max((hi - lo) * 0.15, hi * 0.002, 0.5); lo -= pad; hi += pad;
+    const t0 = pts[0].t, t1 = pts[pts.length - 1].t || t0 + 1;
+    const xy = pts.map(function (p) { return [((p.t - t0) / Math.max(1, t1 - t0)) * W, H - 4 - ((p.e - lo) / (hi - lo)) * (H - 8)]; });
+    const d = xy.map(function (p, i) { return (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); }).join(" ");
+    const base = H - 4 - ((core.engine.state.startBalance - lo) / (hi - lo)) * (H - 8);
+    svg.innerHTML = '<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2de2ff" stop-opacity=".28"/><stop offset="1" stop-color="#2de2ff" stop-opacity="0"/></linearGradient></defs>' +
+      '<line x1="0" x2="' + W + '" y1="' + base.toFixed(1) + '" y2="' + base.toFixed(1) + '" stroke="#333" stroke-dasharray="3 4" stroke-width="1"/>' +
+      '<path d="' + d + " L" + W + " " + H + " L0 " + H + ' Z" fill="url(#g)"/>' +
+      '<path d="' + d + '" fill="none" stroke="#2de2ff" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>';
+  }
+  function renderRun() {
+    const b = $("run-btn");
+    b.disabled = !core.ready;
+    const started = core.cycleN > 0 || core.engine.state.curve.length > 1 || core.tokens.size > 0;
+    b.textContent = core.running ? "Pause" : started ? "Resume" : "Start";
+    b.className = "run" + (core.running ? " pause" : "");
+    const sp = $("core-spin"); sp.className = "spin" + (core.busy ? " on" : core.running ? "" : " paused");
+  }
+  function renderMeta() {
+    let m;
+    if (!core.ready) m = "Menyiapkan agen…";
+    else if (core.busy) m = "Siklus #" + core.cycleN + " berjalan · antrean " + core.queue.length;
+    else if (core.running && core.nextCycleAt) m = "Siklus #" + core.cycleN + " selesai · berikutnya " + Math.max(0, Math.round((core.nextCycleAt - Date.now()) / 1000)) + " dtk · antrean " + core.queue.length;
+    else if (core.cycleN) m = "Dijeda · " + core.cycleN + " siklus";
+    else m = "Belum dimulai. Tekan Start.";
+    $("core-meta").textContent = m;
+  }
+  function renderSteps() {
+    const order = ["scout", "market", "smartmoney", "risk", "debate", "report"];
+    const ic = { done: "✓", run: "", fail: "✕", veto: "!", warn: "!", wait: "" };
+    $("steps").innerHTML = order.map(function (a) {
+      const s = core.steps.find(function (x) { return x.agent === a; });
+      const st = s ? s.state : "wait";
+      return '<li class="st-' + st + '"><span class="ic">' + ic[st] + '</span><div><div class="an">' + esc(META.AGENTS[a].title) + (st === "veto" ? " · VETO" : "") + '</div><div class="tx">' + esc(s ? s.text : (core.running ? "menunggu giliran" : META.AGENTS[a].role)) + "</div></div></li>";
+    }).join("");
+  }
+  function renderDone() {
+    const el = $("done");
+    if (!core.done.length) {
+      const fromTokens = Array.from(core.tokens.values()).filter(function (t) { return t.score; }).sort(function (a, b) { return (b.statusAt || 0) - (a.statusAt || 0); }).slice(0, 6)
+        .map(function (t) { return { mint: t.mint, symbol: t.symbol, status: t.status, score: t.score.total, why: t.why, at: t.statusAt }; });
+      if (!fromTokens.length) { el.innerHTML = '<li class="empty">Belum ada token yang selesai dianalisis.</li>'; return; }
+      el.innerHTML = fromTokens.map(doneRow).join(""); return;
     }
-    return '<article class="card sol ' + (TONE[token.classification] || "") + '"><button class="open" type="button" data-action="open-solana" data-id="' + esc(token.id) + '">' +
-      '<div class="token"><div><h2>' + esc(token.symbol) + '</h2><p class="name">' + esc(token.name) + "</p></div>" +
-      '<div class="score-wrap"><div class="num">' + esc(score) + '</div><div class="per">' + esc(per) + "</div></div></div></button>" +
-      '<div class="pills">' + pill(token.classification) + helpBtn(CLASS_HELP[token.classification]) + (token.veto ? pill("VETO") + helpBtn("veto") : "") + "</div></article>";
+    el.innerHTML = core.done.slice(0, 6).map(function (d) { const t = core.tokens.get(d.mint); return doneRow(Object.assign({}, d, t ? { status: t.status, why: t.why } : {})); }).join("");
+  }
+  function doneRow(d) {
+    return '<li><button class="row-btn" type="button" data-act="token" data-mint="' + esc(d.mint) + '"><span><span class="sym">' + esc(d.symbol || "?") + "</span>" + chip(d.status) + '</span><span class="rt">' + (d.score == null ? "skor UNKNOWN" : "skor " + d.score) + " · " + hhmm(d.at) + '</span><span class="why">' + esc(d.why || "") + "</span></button></li>";
+  }
+  function renderTape() {
+    const items = [];
+    if (core.sol && core.sol.priceUsd) items.push(["SOL", price(core.sol.priceUsd), core.sol.change24]);
+    Object.keys(core.ticker || {}).forEach(function (m) { const q = core.ticker[m]; if (q && q.priceUsd) items.push([q.symbol || "?", price(q.priceUsd), q.change24]); });
+    const html = items.length ? items.map(function (i) { return "<span><b>" + esc(i[0]) + "</b>" + esc(i[1]) + '<i class="' + cls(i[2]) + '">' + (i[2] == null ? "" : esc(pct(i[2], 1))) + "</i></span>"; }).join("") : "<span>Menunggu data harga dari provider…</span>";
+    if (html === lastTape) return;
+    lastTape = html;
+    $("tape").innerHTML = html + html;
+  }
+  function provSummary() {
+    const names = ["dexscreener", "geckoterminal", "rugcheck", "jupiter", "publicnode"];
+    let g = 0, bad = 0, seen = 0;
+    names.forEach(function (n) { const p = core.providers[n]; if (!p) return; seen++; if (p.status === "CONNECTED") g++; else bad++; });
+    return { g: g, bad: bad, seen: seen, total: names.length };
+  }
+  function renderDot() {
+    const s = provSummary();
+    $("pdot").className = "pdot " + (!s.seen ? "" : s.g === s.total ? "g" : s.g ? "a" : "r");
   }
 
-  function renderSolana() {
-    header.innerHTML = headerSimple(S.ui.solKicker, S.ui.solDesk);
-    const seg = ["ringkas", "pantau", "agen", "buku"].map(function (id) {
-      return '<button type="button" data-action="section" data-section="' + id + '" aria-pressed="' + (state.solanaSection === id ? "true" : "false") + '">' + esc(S.ui[id]) + "</button>";
-    }).join("");
-    let body = "";
-    if (state.solanaSection === "pantau") body = renderWatch();
-    else if (state.solanaSection === "agen") body = renderAgents();
-    else if (state.solanaSection === "buku") body = renderLedger();
-    else body = renderDesk();
-    main.innerHTML = '<div class="seg sol" role="tablist" aria-label="Bagian Solana">' + seg + "</div>" + body + endnote();
-    document.title = "D3RS · Solana";
+  /* ---------- Sheets ---------- */
+  const SHEETS = {
+    scanner: { title: "Scanner", render: renderScanner },
+    token: { title: "Detail token", render: renderToken },
+    portfolio: { title: "Portofolio simulasi", render: renderPortfolio },
+    activity: { title: "Aktivitas & log", render: renderActivity },
+    settings: { title: "Pengaturan", render: renderSettings },
+    providers: { title: "Provider data", render: renderProviders },
+    wallet: { title: "Wallet", render: renderWallet },
+    help: { title: "Tentang mode ini", render: renderHelp },
+  };
+  function openSheet(name, arg, push) {
+    if (!push) sheetStack = [];
+    sheetStack.push({ name: name, arg: arg });
+    drawSheet();
+    $("sheet-root").hidden = false;
+    document.body.classList.add("lock");
   }
-
-  function renderDesk() {
-    const desk = repo.solanaDesk();
-    const list = repo.solanaCandidates();
-    const ranges = ["hari", "minggu", "bulan"].map(function (id) {
-      return '<button type="button" data-action="range" data-range="' + id + '" aria-pressed="' + (state.solanaRange === id ? "true" : "false") + '">' + esc(S.ui[id]) + "</button>";
-    }).join("");
-    const sleeves = desk.sleeves.map(function (row) {
-      const pct = Math.round((row.amount / row.cap) * 100);
-      return '<div class="factor"><div class="factor-top"><span>' + esc(L(row.id)) + "</span><span class=\"mono\">" + formatNum(row.amount) + "</span></div>" +
-        '<p class="hint">' + esc(S.prose.sleeve[row.id]) + " · " + esc(S.ui.cap) + " " + formatNum(row.cap) + "</p>" +
-        '<div class="track"><div class="fill good" data-fill="' + pct + '"></div></div></div>';
-    }).join("");
-    const strip = '<div class="strip">' + list.map(function (token) { return candidateButton(token, true); }).join("") + "</div>";
-    return '<article class="card sol mt12" data-balance="paper" data-amount="12480"><p class="who term">' + esc(S.ui.solDesk) + helpBtn("paper") + "</p>" +
-      big(desk.equity) + '<span class="unit">USDC</span><p class="hint mt8 term">' + esc(S.ui.solPnl) + " " + helpBtn("pnl") + "</p>" + signed(desk.pnl) +
-      '<div class="pair mt10"><article class="stat"><p class="who term">' + esc(S.ui.solAlloc) + helpBtn("allocated") + "</p>" + big(desk.allocated, "compact") +
-      '</article><article class="stat"><p class="who term">' + esc(S.ui.solFree) + helpBtn("available") + "</p>" + big(desk.available, "compact") + "</article></div></article>" +
-      section(S.ui.solChart, "pnl", "g") +
-      '<div class="seg sol">' + ranges + "</div>" +
-      '<article class="card mt10">' + spark(desk.ranges[state.solanaRange]) + '<p class="hint">SOL · ' + esc(S.ui[state.solanaRange]) + "</p></article>" +
-      section("GROK CORE", "grok", "y") +
-      '<article class="card">' + grokSvg() + '<p class="hint">' + esc(S.ui.notRunning) + "</p>" + helpBtn("agents") + "</article>" +
-      section(S.ui.solManager, "manager", "y") +
-      '<article class="card"><p class="hint">' + esc(S.ui.solManagerOk) + "</p>" + sleeves + "</article>" +
-      section(S.ui.solWatch, "strong", "c") + strip +
-      '<button class="linkish" type="button" data-action="section" data-section="pantau">' + esc(S.ui.seeAll) + "</button>";
+  function drawSheet() {
+    const top = sheetStack[sheetStack.length - 1]; if (!top) return;
+    const sh = SHEETS[top.name];
+    $("sheet-title").textContent = typeof sh.title === "function" ? sh.title(top.arg) : sh.title;
+    $("sheet-back").hidden = sheetStack.length < 2;
+    const body = $("sheet-body"), y = body.scrollTop, same = body.dataset.name === top.name + (top.arg || "");
+    body.innerHTML = sh.render(top.arg);
+    body.dataset.name = top.name + (top.arg || "");
+    if (same) body.scrollTop = y; else body.scrollTop = 0;
   }
+  function closeSheet() { sheetStack = []; $("sheet-root").hidden = true; $("sheet-body").dataset.name = ""; }
+  function refreshSheet() { if (!$("sheet-root").hidden && !document.activeElement.matches("input")) drawSheet(); }
 
-  function renderWatch() {
-    return '<div class="stack mt12">' + repo.solanaCandidates().map(function (token) { return candidateButton(token, false); }).join("") + "</div>";
+  function renderScanner() {
+    const dc = core.decisions();
+    const fl = ["Semua"].concat(META.STATUSES.filter(function (s) { return dc[s]; }));
+    let toks = Array.from(core.tokens.values());
+    if (scanFilter !== "Semua") toks = toks.filter(function (t) { return t.status === scanFilter; });
+    toks.sort(function (a, b) { return (b.statusAt || b.firstSeen || 0) - (a.statusAt || a.firstSeen || 0); });
+    return '<div class="filters">' + fl.map(function (f) { return '<button type="button" data-act="filter" data-f="' + esc(f) + '" class="' + (f === scanFilter ? "on" : "") + '">' + esc(f) + " " + (f === "Semua" ? core.tokens.size : dc[f]) + "</button>"; }).join("") + "</div>" +
+      (toks.length ? '<ul class="list">' + toks.slice(0, 150).map(function (t) {
+        const m = t.market || {};
+        return '<li><button class="row-btn" type="button" data-act="token" data-mint="' + esc(t.mint) + '"><span><span class="sym">' + esc(t.symbol || "?") + "</span>" + chip(t.status) + '</span><span class="rt">' + (t.score ? (t.score.total == null ? "UNKNOWN" : "skor " + t.score.total) : "—") + '</span><span class="why">' + esc(m.liquidityUsd != null ? "Lik " + big(m.liquidityUsd) + " · " : "") + esc(m.ageMin != null ? "umur " + ago(Date.now() - m.ageMin * 60000) + " · " : "") + esc(t.why || (t.sources || []).join(", ")) + "</span></button></li>";
+      }).join("") + "</ul>" : '<p class="note">Belum ada token. Tekan Start untuk mulai scan.</p>') +
+      '<p class="note">Sumber: GeckoTerminal (new & trending pools), DexScreener (token profiles). Pump.fun: NOT CONNECTED.</p>';
   }
-
-  function renderAgents() {
-    const system = repo.system().engines.find(function (engine) { return engine.id === "solana"; });
-    const cards = AGENT_HELP.map(function (helpId, index) {
-      const name = ["Scout", "Market Analyst", "Smart Money Intelligence", "Risk Guard", "Debate & Validation", "Performance & Reporting"][index];
-      const lines = repo.solanaCandidates().map(function (token) {
-        const detail = repo.solanaDetail(token.id);
-        const agent = detail.agents[index];
-        return '<p class="log">' + esc(token.symbol) + " · " + esc(L(agent.verdict)) + " · " + esc(S.prose.agent[token.id][index]) + "</p>";
-      }).join("");
-      return '<article class="card agent" data-role="' + AGENT_ROLE[index] + '"><div class="agent-top"><h3 class="term">' + esc(L(name)) + helpBtn(helpId) + "</h3>" + pill("SIMULATED") +
-        '</div><p class="hint">' + esc(S.prose.roleHint) + "</p>" + lines + "</article>";
-    }).join("");
-    const logs = repo.solanaDesk().logs.map(function (row) {
-      return '<p class="log">' + esc(row.time) + " · " + esc(row.engine) + " · " + esc(S.prose.log[row.id]) + "</p>";
-    }).join("");
-    return section(S.ui.solHealth, "degraded", "c") +
-      '<article class="card sol"><div class="health-top"><h2>' + esc(S.ui.solEngine) + "</h2>" + pill(system.status) + "</div><p class=\"fresh\">" + esc(S.prose.engine.solana) + "</p></article>" +
-      section(S.ui.solAgents, "agents", "p") + '<div class="stack">' + cards + "</div>" +
-      section(S.ui.solLogs, "agents", "") + '<article class="card">' + logs + "</article>";
+  function dimRow(name, d, w) {
+    const v = d.value;
+    return '<div class="dim-row"><span>' + esc(name) + ' <span class="sub">(' + w + ')</span></span><svg viewBox="0 0 100 6" preserveAspectRatio="none"><rect width="100" height="6" rx="3" fill="#222"/>' + (v == null ? "" : '<rect width="' + v + '" height="6" rx="3" fill="' + (v >= 65 ? "#39ff88" : v >= 40 ? "#ffb547" : "#ff4d5e") + '"/>') + '</svg><span class="val">' + (v == null ? "—" : v) + " " + lab(d.label) + "</span></div>";
   }
-
-  function renderLedger() {
-    const list = repo.solanaCandidates();
-    const desk = repo.solanaDesk();
-    const vetoes = list.filter(function (token) { return token.veto; }).length;
-    const unknown = list.filter(function (token) { return token.score == null; }).length;
-    const strong = list.filter(function (token) { return token.classification === "STRONG CANDIDATE"; }).length;
-    const rows = desk.ledger.map(function (row) {
-      const cls = row.kind === "plus" ? "up" : row.kind === "block" ? "down" : "";
-      const amount = row.amount ? formatNum(row.amount) + " USDC" : "—";
-      return '<article class="card ' + (row.kind === "block" ? "tone-risk" : "tone-good") + '"><p class="list-time">' + esc(formatWhen(row.time)) + "</p><h2 class=\"list-title\">" +
-        esc(S.prose.ledger[row.id]) + '</h2><p class="num compact ' + cls + '">' + esc(amount) + '</p><p class="hint">' + esc(S.ui.noOrder) + "</p></article>";
-    }).join("");
-    return '<div class="grid2 mt12"><article class="card stat"><p class="who">' + esc(S.ui.countCoins) + '</p><p class="num">' + list.length +
-      '</p></article><article class="card stat"><p class="who">' + esc(S.ui.countStrong) + '</p><p class="num up">' + strong +
-      '</p></article><article class="card stat"><p class="who">' + esc(S.ui.countVeto) + '</p><p class="num down">' + vetoes +
-      '</p></article><article class="card stat"><p class="who">' + esc(S.ui.countUnknown) + '</p><p class="num">' + unknown + "</p></article></div>" +
-      section(S.ui.solLedger, "paper", "g") + '<div class="stack">' + rows + "</div>";
-  }
-
-  function renderSolanaDetail() {
-    const detail = repo.solanaDetail(state.solanaId);
-    if (!detail) {
-      header.innerHTML = headerBack(S.ui.solKicker, S.ui.missing);
-      main.innerHTML = '<p class="empty">' + esc(S.ui.missingToken) + "</p>";
-      return;
+  function renderToken(mint) {
+    const t = core.tokens.get(mint);
+    if (!t) return '<p class="note">Token tidak ditemukan.</p>';
+    const m = t.market || {}, s = t.smart || {}, r = t.risk || {}, d = t.debate || {}, sc = t.score;
+    const held = core.engine.state.positions[mint];
+    let h = '<div class="sec"><div><span class="sym bigscore">' + esc(t.symbol || "?") + "</span> " + chip(t.status) + '</div><div class="sub">' + esc(t.name || "") + '</div><div class="mint">' + esc(mint) + '</div><p class="note">' + esc(STR.statuses[t.status] || "") + "</p>" + (t.why ? '<p class="note"><b>Alasan:</b> ' + esc(t.why) + "</p>" : "") + "</div>";
+    if (sc) {
+      h += '<div class="sec"><h3>SKOR</h3><div><span class="bigscore">' + (sc.total == null ? "UNKNOWN" : sc.total) + '</span> <span class="sub">/100 · cakupan data ' + sc.coverage + "%</span></div>" + (sc.unknownReason ? '<p class="note">' + esc(sc.unknownReason) + "</p>" : "");
+      const W = D3S.WEIGHTS, D = sc.dims;
+      h += dimRow("Likuiditas", D.liquidity, W.liquidity) + dimRow("Aktivitas pasar", D.activity, W.activity) + dimRow("Distribusi holder", D.holders, W.holders) + dimRow("Risiko kontrak", D.contract, W.contract) + dimRow("Momentum", D.momentum, W.momentum) + dimRow("Smart money", D.smartMoney, W.smartMoney) + dimRow("Keandalan data", D.reliability, W.reliability);
+      h += '<p class="note">' + esc(STR.score) + "</p></div>";
     }
-    header.innerHTML = headerBack(S.ui.solKicker, detail.symbol);
-    const score = detail.score == null ? "—" : String(detail.score);
-    const per = detail.score == null ? S.ui.incomplete : S.ui.per100;
-    const scoreNote = detail.score == null
-      ? S.ui.knownLine.replace("{n}", String(detail.knownSubtotal))
-      : S.ui.fullLine.replace("{n}", String(detail.score));
-    const factors = detail.factors.map(function (factor) {
-      const label = '<span class="term">' + esc(L(factor.label)) + helpBtn(FACTOR_HELP[factor.label]) + "</span>";
-      if (factor.value == null) {
-        return '<div class="factor"><div class="factor-top">' + label + "<span>" + esc(S.ui.weight) + " " + factor.weight + '</span></div><div class="unknown-flag">' + esc(L("Unknown")) + "</div></div>";
-      }
-      const pct = Math.round((factor.value / factor.weight) * 100);
-      return '<div class="factor"><div class="factor-top">' + label + '<span class="mono">' + factor.value + "/" + factor.weight + '</span></div><div class="track"><div class="fill" data-fill="' + pct + '"></div></div></div>';
-    }).join("");
-    const agents = detail.agents.map(function (agent, index) {
-      return '<article class="card agent" data-role="' + AGENT_ROLE[index] + '"><div class="agent-top"><h3 class="term">' + esc(L(agent.name)) + helpBtn(AGENT_HELP[index]) + "</h3>" + pill(agent.mode) +
-        '</div><p class="verdict" data-v="' + esc(agent.verdict) + '">' + esc(L(agent.verdict)) + '</p><p class="note">' + esc(S.prose.agent[detail.id][index]) + "</p></article>";
-    }).join("");
-    const evidence = detail.evidence.map(function (row) {
-      return '<article class="card evidence"><h3>' + esc(L(row.source)) + "</h3><p>" + esc(S.ui.observed) + " " + esc(formatWhen(row.observedAt)) + "</p><p>" + esc(S.ui.confidence) + " " + esc(formatConf(row.confidence)) + "</p></article>";
-    }).join("");
-    main.innerHTML =
-      '<article class="card sol ' + (TONE[detail.classification] || "") + '" data-veto="' + (detail.veto ? "yes" : "no") + '"><div class="hero-score"><div><p class="who">' + esc(detail.name) + '</p><p class="num">' + esc(score) + "</p></div>" +
-      '<div class="score-wrap"><div class="per term">' + esc(per) + helpBtn("score") + '</div><div class="pills">' + pill(detail.classification) + helpBtn(CLASS_HELP[detail.classification]) + (detail.veto ? pill("VETO") : "") + "</div></div></div>" +
-      '<p class="hint mt8">' + esc(scoreNote) + "</p></article>" +
-      '<article class="card mt10"><div class="split"><span class="term">' + esc(L("VETO")) + helpBtn("veto") + "</span><strong>" + esc(detail.veto ? S.ui.vetoYes : S.ui.vetoNo) + "</strong></div>" +
-      '<p class="hint">' + esc(detail.veto ? S.ui.vetoOn : S.ui.vetoOff) + "</p></article>" +
-      section(S.ui.breakdown, "score", "c") + '<article class="card">' + factors + "</article>" +
-      section(S.ui.agentTitle, "agents", "p") + '<p class="hint">' + esc(S.ui.agentHint) + '</p><div class="stack mt8">' + agents + "</div>" +
-      section(S.ui.evidence, "freshness", "") + '<div class="stack">' + evidence + "</div>" + endnote();
-    document.title = "D3RS · " + detail.symbol;
-  }
-
-  function renderXau() {
-    const tf = state.timeframe;
-    const book = repo.xau(tf);
-    const copy = S.prose.xau[tf];
-    header.innerHTML = headerSimple(S.ui.xauKicker, S.ui.xauTitle);
-    const times = repo.xauTimeframes().map(function (item) {
-      return '<button type="button" data-action="tf" data-tf="' + item + '" aria-pressed="' + (item === tf ? "true" : "false") + '">' + item + "</button>";
-    }).join("");
-    const summaries = [
-      [S.ui.trend, L(book.trend)],
-      [S.ui.volatility, L(book.volatility)],
-      [S.ui.structure, L(book.structure)],
-      [S.ui.support, formatMoneyString(book.support)],
-      [S.ui.resistance, formatMoneyString(book.resistance)],
-    ].map(function (row) {
-      return '<article class="card mini xau"><p class="k">' + esc(row[0]) + '</p><p class="v">' + esc(row[1]) + "</p></article>";
-    }).join("");
-    const side = book.signal === "BUY" ? "buy" : book.signal === "SELL" ? "sell" : "flat";
-    const levels = [
-      [S.ui.entry, book.entry, "signal"],
-      [L("Invalidation") || S.labels["Entry"], book.invalidation, "invalidation"],
-      [L("Simulated SL"), book.sl, "sl"],
-      [L("Simulated TP"), book.tp, "tp"],
-      [L("R-multiple"), L(book.rMultiple), "rmult"],
-    ];
-    const levelHtml = [
-      ["entry", book.entry],
-      ["invalidation", book.invalidation],
-      ["sl", book.sl],
-      ["tp", book.tp],
-      ["rmult", L(book.rMultiple)],
-    ].map(function (row) {
-      const titles = { entry: S.ui.entry, invalidation: S.glossary.invalidation.title, sl: S.glossary.sl.title, tp: S.glossary.tp.title, rmult: S.glossary.rmult.title };
-      const shown = row[0] === "rmult" ? row[1] : formatMoneyString(row[1]);
-      return "<div><span class=\"term\">" + esc(titles[row[0]]) + helpBtn(row[0] === "entry" ? "signal" : row[0]) + '</span><strong class="mono">' + esc(shown) + "</strong></div>";
-    }).join("");
-    const lows = Math.min.apply(null, book.candles.map(function (bar) { return bar[2]; }));
-    const highs = Math.max.apply(null, book.candles.map(function (bar) { return bar[1]; }));
-    const note = state.stage3Note ? '<p class="callout stage-note">' + esc(S.ui.stageNote) + "</p>" : "";
-    main.innerHTML =
-      '<div class="stack"><article class="stage"><span class="pill ok">' + esc(S.ui.stage1tag) + '</span><div><strong class="term">' + esc(S.ui.stage1) + helpBtn("stage1") + "</strong><p>" + esc(S.ui.stage1p) + "</p></div></article>" +
-      '<article class="stage current"><span class="pill done">' + esc(S.ui.stage2tag) + '</span><div><strong class="term">' + esc(S.ui.stage2) + helpBtn("stage2") + "</strong><p>" + esc(S.ui.stage2p) + "</p></div></article>" +
-      '<article class="stage locked"><span class="pill offline">' + esc(S.ui.locked) + '</span><div><strong class="term">' + esc(S.ui.stage3) + helpBtn("stage3") + "</strong><p>" + esc(S.ui.stage3p) +
-      '</p><button type="button" class="chip" data-action="stage3" aria-expanded="' + (state.stage3Note ? "true" : "false") + '">' + esc(S.ui.why) + "</button></div></article>" +
-      note + "</div>" +
-      '<div class="seg xau mt12" role="group" aria-label="Jangka waktu">' + times + "</div>" +
-      '<article class="card xau" data-last="' + book.last + '"><div class="chart-top"><div><p class="who">' + esc(S.ui.simulatedPx) + " " + esc(tf) + '</p><p class="num">' + formatNum(book.last) + "</p></div>" + pill(book.signal) + "</div>" +
-      candleSvg(book.candles) + '<div class="chart-meta"><span>' + esc(S.ui.low) + " " + formatNum(lows) + "</span><span>" + esc(S.ui.high) + " " + formatNum(highs) + "</span></div></article>" +
-      section(S.ui.read, "signal", "y") + '<div class="grid2">' + summaries + "</div>" +
-      section(S.ui.signal, "signal", "g") +
-      '<article class="card signal ' + side + '"><p class="who">' + esc(S.ui.signal) + " · " + esc(tf) + '</p><p class="side">' + esc(L(book.signal)) + '</p><p class="reason">' + esc(copy.rationale) + '</p><div class="levels">' + levelHtml + '</div><p class="hint mt10">' + esc(copy.level) + "</p></article>" +
-      section(S.ui.riskTitle, "riskcheck", "p") +
-      '<article class="card risk-card"><p class="who">' + esc(S.ui.riskWho) + '</p><p class="risk-result">' + esc(L(book.risk.result)) + '</p><p class="reason">' + esc(copy.risk) + "</p></article>" +
-      endnote();
-    document.title = "D3RS · XAUUSD";
-  }
-
-  function journalTone(entry) {
-    if (entry.id === "jx-h4" || entry.badge === "STRONG CANDIDATE") return "tone-good";
-    if (entry.id === "jx-m15" || entry.badge === "HIGH RISK" || entry.badge === "REJECT") return "tone-bad";
-    if (entry.badge === "INSUFFICIENT DATA" || entry.badge === "NO TRADE") return "tone-insuf";
-    if (entry.badge === "SELL") return "tone-bad";
-    if (entry.badge === "BUY") return "tone-good";
-    return "tone-watch";
-  }
-
-  function renderJournal() {
-    const xau = state.journalEngine === "xauusd";
-    header.innerHTML = headerSimple(xau ? S.ui.xauKicker : S.ui.solKicker, S.ui.journalTitle);
-    if (state.journalId) {
-      renderJournalDetail();
-      return;
+    if (t.risk) {
+      h += '<div class="sec"><h3>RISK GUARD ' + (r.veto ? '<span class="chip s-risk">VETO</span>' : '<span class="chip s-hold">LOLOS ATURAN</span>') + "</h3>";
+      if (r.reasons && r.reasons.length) h += '<ul class="list">' + r.reasons.map(function (x) { return "<li><b>" + esc(x.rule) + "</b> " + esc(x.text) + "</li>"; }).join("") + "</ul>";
+      (r.flags || []).forEach(function (f) { h += '<p class="note">⚑ ' + esc(f.rule + " " + f.text) + "</p>"; });
+      h += '<dl class="kv"><dt>Mint authority</dt><dd>' + (r.authorities ? (r.authorities.mint ? "AKTIF" : "dicabut") : "UNKNOWN") + " " + lab(r.labels ? r.labels.authorities : "UNKNOWN") + "</dd><dt>Freeze authority</dt><dd>" + (r.authorities ? (r.authorities.freeze ? "AKTIF" : "dicabut") : "UNKNOWN") + "</dd><dt>LP terkunci</dt><dd>" + (r.lpLockedPct == null ? "UNKNOWN" : r.lpLockedPct.toFixed(1) + "%") + "</dd><dt>Holder teratas (non-pool)</dt><dd>" + (r.topNonPoolPct == null ? "UNKNOWN" : r.topNonPoolPct.toFixed(1) + "%") + "</dd><dt>10 teratas (non-pool)</dt><dd>" + (r.top10NonPoolPct == null ? "UNKNOWN" : r.top10NonPoolPct.toFixed(1) + "%") + "</dd><dt>Kreator</dt><dd>" + (r.creatorPct == null ? "UNKNOWN" : r.creatorPct.toFixed(2) + "%") + "</dd><dt>Likuiditas (RugCheck)</dt><dd>" + big(r.rcLiquidityUsd) + "</dd><dt>Rugged</dt><dd>" + (r.rugged == null ? "UNKNOWN" : r.rugged ? "YA" : "tidak") + "</dd></dl>";
+      if (r.risks && r.risks.length) h += '<p class="note">RugCheck: ' + esc(r.risks.map(function (x) { return x.name + " (" + x.level + ")"; }).join(", ")) + "</p>";
+      h += "</div>";
     }
-    const filters = xau
-      ? [["all", S.ui.filterAll], ["buy", S.ui.filterBuy], ["sell", S.ui.filterSell], ["flat", S.ui.filterFlat], ["open", S.ui.filterOpen], ["closed", S.ui.filterClosed]]
-      : [["all", S.ui.filterAll], ["strong", S.ui.filterStrong], ["watch", S.ui.filterWatch], ["risk", S.ui.filterRisk], ["reject", S.ui.filterReject], ["insufficient", S.ui.filterThin]];
-    const chips = filters.map(function (item) {
-      return '<button class="chip" type="button" data-action="filter" data-filter="' + item[0] + '" aria-pressed="' + (item[0] === state.journalFilter ? "true" : "false") + '">' + esc(item[1]) + "</button>";
-    }).join("");
-    let rows = repo.journal(xau ? "xauusd" : "solana");
-    if (state.journalFilter !== "all") rows = rows.filter(function (entry) { return entry.filters.indexOf(state.journalFilter) !== -1; });
-    const cards = rows.length ? rows.map(function (entry) {
-      const text = S.prose.journal[entry.id];
-      return '<button class="card list-hit ' + (xau ? "xau " : "sol ") + journalTone(entry) + '" type="button" data-action="open-journal" data-id="' + esc(entry.id) + '">' +
-        '<div class="pills">' + pill(entry.badge) + (entry.state ? pill(entry.state) : "") + "</div>" +
-        '<h2 class="list-title">' + esc(text.title) + '</h2><p class="list-summary">' + esc(text.summary) + '</p><p class="list-time">' + esc(formatWhen(entry.time)) + "</p></button>";
-    }).join("") : '<p class="empty">' + esc(S.ui.emptyFilter) + "</p>";
-    const line = state.toggles.paperEntries ? S.ui.entriesOn : S.ui.entriesOff;
-    main.innerHTML =
-      '<div class="seg ' + (xau ? "xau" : "sol") + '" role="tablist">' +
-      '<button type="button" data-action="engine" data-engine="solana" aria-pressed="' + (xau ? "false" : "true") + '">Solana</button>' +
-      '<button type="button" data-action="engine" data-engine="xauusd" aria-pressed="' + (xau ? "true" : "false") + '">XAUUSD</button></div>' +
-      section(S.ui.journalTitle, "journal", xau ? "y" : "c") +
-      '<div class="chips ' + (xau ? "xau" : "") + '">' + chips + "</div>" +
-      '<p class="hint">' + rows.length + " " + esc(S.ui.records) + " · " + esc(line) + '</p><div class="stack mt10">' + cards + "</div>" + endnote();
-    document.title = "D3RS · Catatan";
-  }
-
-  function renderJournalDetail() {
-    const entry = repo.journalEntry(state.journalId);
-    const xau = state.journalEngine === "xauusd";
-    if (!entry) {
-      header.innerHTML = headerBack(xau ? S.ui.xauKicker : S.ui.solKicker, S.ui.missing);
-      main.innerHTML = '<p class="empty">' + esc(S.ui.missingNote) + "</p>";
-      return;
+    if (t.market) {
+      h += '<div class="sec"><h3>MARKET ANALYST</h3><dl class="kv"><dt>Harga</dt><dd>' + price(m.priceUsd) + " " + lab(m.labels.price) + "</dd><dt>DexScreener / Jupiter</dt><dd>" + price(m.dexPriceUsd) + " / " + price(m.jupPriceUsd) + "</dd><dt>Likuiditas</dt><dd>" + big(m.liquidityUsd) + " " + lab(m.labels.liquidity) + "</dd><dt>Market cap</dt><dd>" + big(m.marketCap != null ? m.marketCap : m.fdv) + " " + lab(m.labels.mcap) + "</dd><dt>Volume 1j / 24j</dt><dd>" + big(m.volume.h1) + " / " + big(m.volume.h24) + "</dd><dt>Perubahan 1j / 24j</dt><dd>" + pct(m.priceChange.h1, 1) + " / " + pct(m.priceChange.h24, 1) + "</dd><dt>Transaksi 1j (beli/jual)</dt><dd>" + (m.txns.h1 ? m.txns.h1.buys + "/" + m.txns.h1.sells : "UNKNOWN") + "</dd><dt>Umur pair</dt><dd>" + (m.ageMin == null ? "UNKNOWN" : Math.round(m.ageMin) + " mnt") + "</dd><dt>Momentum</dt><dd>" + (m.momentum.value == null ? "UNKNOWN" : Math.round(m.momentum.value)) + " " + lab(m.labels.momentum) + "</dd></dl>" + (m.momentum.why ? '<p class="note">' + esc(m.momentum.why) + "</p>" : "") + "</div>";
     }
-    const text = S.prose.journal[entry.id];
-    header.innerHTML = headerBack(entry.engine === "xauusd" ? S.ui.xauKicker : S.ui.solKicker, L(entry.badge));
-    const facts = entry.facts.map(function (fact) {
-      return "<div><dt>" + esc(L(fact[0])) + "</dt><dd>" + esc(formatMoneyString(fact[1])) + "</dd></div>";
-    }).join("");
-    main.innerHTML = '<article class="card ' + (entry.engine === "xauusd" ? "xau " : "sol ") + journalTone(entry) + '"><div class="pills">' + pill(entry.badge) + (entry.state ? pill(entry.state) : "") +
-      '</div><h2 class="list-title mt10">' + esc(text.title) + '</h2><p class="list-time">' + esc(formatWhen(entry.time)) + '</p><p class="reason">' + esc(text.body) +
-      '</p><dl class="facts">' + facts + "</dl></article>" + endnote();
-    document.title = "D3RS · Catatan";
+    if (t.smart) {
+      h += '<div class="sec"><h3>SMART MONEY INTELLIGENCE</h3><dl class="kv"><dt>Jumlah holder</dt><dd>' + (s.holderCount == null ? "UNKNOWN" : s.holderCount.toLocaleString("en-US")) + "</dd><dt>Insider (non-pool)</dt><dd>" + (s.insiderPct == null ? "UNKNOWN" : s.insiderPct.toFixed(1) + "%") + "</dd><dt>Akun pool dikecualikan</dt><dd>" + (s.excludedCount || 0) + "</dd><dt>Smart money</dt><dd>" + lab("UNKNOWN") + '</dd></dl><p class="note">' + esc(s.smartMoney ? s.smartMoney.note : "") + "</p>" + (s.hypotheses || []).map(function (x) { return '<p class="note">' + lab("HYPOTHESIS") + " " + esc(x.text) + "</p>"; }).join("") + "</div>";
+    }
+    if (t.debate) {
+      h += '<div class="sec"><h3>DEBATE & VALIDATION · ' + esc(d.verdict) + "</h3>" + (d.contradictions.length ? '<ul class="list">' + d.contradictions.map(function (x) { return "<li>" + (x.label ? lab(x.label) + " " : "") + "<b>" + esc(x.severity) + "</b> " + esc(x.text) + "</li>"; }).join("") + "</ul>" : '<p class="note">Tidak ada kontradiksi antar laporan.</p>') + "</div>";
+    }
+    if (held) h += '<div class="sec"><h3>POSISI SIMULASI</h3><dl class="kv"><dt>Modal</dt><dd>' + usd(held.costUsd) + "</dd><dt>Harga isi (fill)</dt><dd>" + price(held.fillPrice) + "</dd><dt>Harga terakhir</dt><dd>" + price(held.lastPrice) + "</dd><dt>Nilai</dt><dd>" + usd(held.qty * held.lastPrice) + '</dd></dl><div class="btns"><button class="btn" type="button" data-act="close-pos" data-mint="' + esc(mint) + '">Tutup posisi (simulasi)</button></div></div>';
+    if (m.url) h += '<p><a class="ext" href="' + esc(m.url) + '" target="_blank" rel="noopener noreferrer">Buka di DexScreener ↗</a> · <a class="ext" href="https://rugcheck.xyz/tokens/' + esc(mint) + '" target="_blank" rel="noopener noreferrer">RugCheck ↗</a></p>';
+    return h;
   }
-
+  function renderPortfolio() {
+    const st = core.engine.stats(), ps = core.engine.state.positions, cl = core.engine.state.closed;
+    const fees = cl.reduce(function (a, t) { return a + t.feesUsd; }, 0);
+    let h = '<div class="warnbox">SIMULASI. Saldo virtual, tidak ada uang atau wallet sungguhan. ' + esc(STR.fees) + "</div>";
+    h += '<div class="sec"><h3>RINGKASAN</h3><dl class="kv"><dt>Ekuitas</dt><dd>' + usd(st.equity) + "</dd><dt>Kas</dt><dd>" + usd(st.cash) + "</dd><dt>P/L total</dt><dd class=\"" + cls(st.pnl) + '">' + usd(st.pnl) + " (" + pct(st.pnlPct) + ")</dd><dt>P/L terealisasi</dt><dd>" + usd(st.realized) + "</dd><dt>Win rate</dt><dd>" + (st.winRate == null ? "— (belum ada trade)" : st.winRate.toFixed(1) + "% (" + st.wins + "/" + st.closedCount + ")") + "</dd><dt>Max drawdown</dt><dd>" + st.maxDrawdownPct.toFixed(2) + "%</dd><dt>Total biaya (ESTIMATE)</dt><dd>" + usd(fees) + "</dd><dt>Mulai</dt><dd>" + new Date(st.startedAt).toLocaleString("id-ID") + "</dd></dl></div>";
+    const keys = Object.keys(ps);
+    h += '<div class="sec"><h3>POSISI TERBUKA (' + keys.length + ")</h3>" + (keys.length ? '<ul class="list">' + keys.map(function (k) {
+      const p = ps[k], v = p.qty * p.lastPrice, pl = v - p.costUsd;
+      return '<li><button class="row-btn" type="button" data-act="token" data-mint="' + esc(k) + '"><span class="sym">' + esc(p.symbol) + '</span><span class="rt ' + cls(pl) + '">' + usd(pl) + " (" + pct(pl / p.costUsd * 100, 1) + ')</span><span class="why">Modal ' + usd(p.costUsd) + " · nilai " + usd(v) + " · buka " + hhmm(p.openedAt) + " · tiket " + esc(p.ticketId.slice(0, 8)) + '</span></button><button class="btn" type="button" data-act="close-pos" data-mint="' + esc(k) + '">Tutup (simulasi)</button></li>';
+    }).join("") + "</ul>" : '<p class="note">Tidak ada posisi terbuka.</p>') + "</div>";
+    h += '<div class="sec"><h3>RIWAYAT (' + cl.length + ")</h3>" + (cl.length ? '<ul class="list">' + cl.slice().reverse().slice(0, 100).map(function (t) {
+      return '<li><div class="row-btn"><span class="sym">' + esc(t.symbol) + '</span><span class="rt ' + cls(t.pnlUsd) + '">' + usd(t.pnlUsd) + " (" + pct(t.pnlPct, 1) + ')</span><span class="why">' + esc(t.reason) + " · " + hhmm(t.openedAt) + "→" + hhmm(t.closedAt) + " · biaya " + usd(t.feesUsd) + "</span></div></li>";
+    }).join("") + "</ul>" : '<p class="note">Belum ada trade tertutup.</p>') + "</div>";
+    if (core.lastReport) h += '<div class="sec"><h3>PERFORMANCE & REPORTING</h3>' + core.lastReport.lines.map(function (l) { return '<p class="note">' + esc(l) + "</p>"; }).join("") + core.lastReport.mistakes.map(function (l) { return '<p class="note">⚑ ' + esc(l) + "</p>"; }).join("") + "</div>";
+    h += '<div class="sec"><h3>AKSI</h3><div class="btns"><button class="btn" type="button" data-act="export" data-fmt="json">Export laporan (JSON)</button><button class="btn" type="button" data-act="export" data-fmt="csv">Export trade (CSV)</button><button class="btn danger' + (resetArmed > Date.now() ? " armed" : "") + '" type="button" data-act="reset">' + (resetArmed > Date.now() ? "Ketuk lagi untuk reset" : "Reset portofolio simulasi") + "</button></div></div>";
+    return h;
+  }
+  function renderActivity() {
+    return '<div class="btns"><button class="btn" type="button" data-act="verify-log">Verifikasi rantai log (hash)</button></div><p class="note" id="chain-res"></p><ul class="list">' +
+      (core.logs.length ? core.logs.slice(0, 200).map(function (e) { return '<li class="log-row ' + esc(e.level) + '"><span class="t">' + hhmm(e.at) + "</span>[" + esc(e.agent) + "] " + esc(e.msg) + "</li>"; }).join("") : '<li class="note">Belum ada aktivitas di sesi ini.</li>') + "</ul>";
+  }
+  function provRows() {
+    const names = { dexscreener: "DexScreener", geckoterminal: "GeckoTerminal", rugcheck: "RugCheck", jupiter: "Jupiter Price v3", publicnode: "Solana RPC (PublicNode)" };
+    return '<ul class="list">' + Object.keys(names).map(function (k) {
+      const p = core.providers[k];
+      const st = p ? p.status : "BELUM DICEK";
+      return "<li><b>" + esc(names[k]) + '</b> <span class="chip ' + (st === "CONNECTED" ? "s-hold" : st === "BELUM DICEK" ? "" : "s-risk") + '">' + esc(st) + '</span><div class="sub">' + (p ? "OK " + p.ok + " · gagal " + p.err + (p.ms != null ? " · " + p.ms + " ms" : "") + (p.lastAt ? " · " + ago(p.lastAt) + " lalu" : "") + (p.lastError ? " · error terakhir: " + esc(p.lastError) : "") : "Belum ada permintaan") + "</div></li>";
+    }).join("") + META.NOT_CONNECTED.map(function (n) { return "<li><b>" + esc(n.name) + '</b> <span class="chip">NOT CONNECTED</span><div class="sub">' + esc(n.why) + "</div></li>"; }).join("") + "</ul>";
+  }
+  function renderProviders() { return provRows() + '<div class="btns"><button class="btn" type="button" data-act="probe">Cek ulang provider</button></div>'; }
   function renderSettings() {
-    header.innerHTML = headerSimple(S.ui.settingsKicker, S.ui.settingsTitle);
-    const about = repo.about();
-    const features = repo.features().map(function (feature) {
-      return '<div class="feat"><span>' + esc(L(feature.name)) + "</span>" + pill(feature.status) + "</div>";
-    }).join("");
-    const toggles = [
-      ["solanaEngine", "Solana research engine", "Shows as on or off. Does not connect.", ""],
-      ["xauEngine", "XAUUSD research engine", "Shows as on or off. Does not connect.", ""],
-      ["paperEntries", "New paper entries", "Visual flag only. Nothing is recorded remotely.", ""],
-      ["emergencyHalt", "Emergency halt", "Arms the silver bar. No engine is attached.", " halt-switch"],
-    ].map(function (row) {
-      const on = state.toggles[row[0]] ? "true" : "false";
-      return '<div class="toggle-row"><div class="toggle-copy"><strong>' + esc(L(row[1])) + (row[0] === "emergencyHalt" ? helpBtn("halt") : "") +
-        '</strong><p class="hint">' + esc(L(row[2])) + '</p></div><button class="switch' + row[3] + '" type="button" role="switch" aria-checked="' + on +
-        '" data-action="toggle" data-key="' + row[0] + '" aria-label="' + esc(L(row[1])) + '"><span class="knob"></span></button></div>';
-    }).join("");
-    main.innerHTML =
-      '<article class="card"><p class="who">' + esc(S.ui.language) + '</p><div class="seg mt8" role="group" aria-label="' + esc(S.ui.language) + '">' +
-      '<button type="button" data-action="lang" data-lang="id">Bahasa Indonesia</button>' +
-      '<button type="button" data-action="lang" data-lang="en">English</button></div><p class="hint mt8">' + esc(S.ui.languageHint) + "</p></article>" +
-      '<article class="card mt10"><p class="who term">' + esc(S.ui.source) + helpBtn("source") + '</p><p class="num compact">' + esc(S.ui.simulated) + '</p><p class="hint">' + esc(S.ui.sourceHint) + "</p></article>" +
-      section(S.ui.theme, "simulation", "p") +
-      '<article class="card"><h2>' + esc(S.prose.themeName) + '</h2><p class="hint">' + esc(S.prose.themeBody) + '</p><div class="swatches" aria-hidden="true"><i class="sw b"></i><i class="sw c"></i><i class="sw bl"></i><i class="sw g"></i><i class="sw p"></i><i class="sw y"></i></div></article>' +
-      section(S.ui.features, "source", "") + '<article class="card">' + features + "</article>" +
-      section(S.ui.switches, "halt", "r") +
-      '<article class="card"><p class="hint">' + esc(S.ui.switchHint) + "</p>" + toggles + "</article>" +
-      section(S.ui.about, "", "y") +
-      '<article class="card"><h2>D3RS</h2><div class="facts"><div><dt>' + esc(S.ui.version) + "</dt><dd>" + esc(about.version) + "</dd></div><div><dt>" + esc(S.ui.build) + "</dt><dd>" + esc(S.ui.webPreview) + "</dd></div><div><dt>" + esc(S.ui.source) + "</dt><dd>" + esc(S.ui.simulated) + "</dd></div><div><dt>" + esc(S.ui.books) + "</dt><dd>" + esc(S.ui.booksValue) + '</dd></div></div><p class="hint mt10">' + esc(S.ui.aboutHint) + "</p></article>" +
-      endnote();
-    document.title = "D3RS · Setelan";
+    const P = core.engine.params, s = core.settings;
+    const ind = core.independence();
+    return '<div class="sec"><h3>MODE</h3><div class="lockbox"><b>PAPER MODE · aktif</b><p class="note">' + esc(STR.mode) + '</p><button class="btn" type="button" data-act="sheet" data-sheet="wallet" data-push="1">Wallet (connect saja) & Real Mode TERKUNCI ›</button></div></div>' +
+      '<div class="sec"><h3>PROVIDER</h3>' + provRows() + "</div>" +
+      '<div class="sec"><h3>AGEN (SIMULATED-INDEPENDENT · modul klien)</h3><ul class="list">' + Object.keys(META.AGENTS).map(function (a) { const m = core.agentMeta[a] || {}; return "<li><b>" + esc(META.AGENTS[a].title) + '</b> <span class="chip">' + esc(m.state || "?") + '</span><div class="sub">' + esc(META.AGENTS[a].role) + " · Web Worker · panggilan " + (m.calls || 0) + " · error " + (m.errors || 0) + "</div></li>"; }).join("") + "</ul></div>" +
+      '<div class="sec"><h3>KRITERIA INDEPENDENSI A1–A8</h3><ul class="list">' + ind.map(function (x) { return "<li><b>" + x.id + " " + esc(x.name) + '</b> <span class="chip ' + (x.result === "PASS" ? "s-hold" : x.result === "FAIL" ? "s-risk" : "s-watch") + '">' + esc(x.result) + '</span><div class="sub">' + esc(x.note) + "</div></li>"; }).join("") + '</ul><p class="note">Status keseluruhan: SIMULATED-INDEPENDENT. Independensi penuh butuh server (BLOCKED).</p></div>' +
+      '<div class="sec"><h3>PARAMETER PAPER (ESTIMATE)</h3><dl class="kv"><dt>Ukuran posisi</dt><dd>' + (P.sizePct * 100) + "% ekuitas</dd><dt>Maks posisi</dt><dd>" + P.maxOpen + "</dd><dt>Biaya</dt><dd>" + (P.feePct * 100) + "% + $" + P.priorityUsd + "</dd><dt>Slippage dasar</dt><dd>" + (P.baseSlip * 100) + "% + dampak pool</dd><dt>TP / SL</dt><dd>+" + (P.takeProfit * 100) + "% / -" + (P.stopLoss * 100) + "%</dd><dt>Trailing</dt><dd>" + (P.trailPct * 100) + "% setelah +" + (P.trailStart * 100) + "%</dd><dt>Time stop</dt><dd>" + P.timeStopMin + " mnt</dd><dt>Batas rugi harian</dt><dd>" + (P.dailyLossPct * 100) + "%</dd><dt>Siklus</dt><dd>" + s.cycleSec + " dtk · " + s.perCycle + " token</dd></dl>" +
+      '<div class="field"><label for="f-start">Modal virtual awal (berlaku saat reset)</label><input id="f-start" type="number" min="100" max="1000000" step="100" value="' + esc(s.startBalance) + '"></div><div class="btns"><button class="btn" type="button" data-act="save-start">Simpan</button></div></div>' +
+      '<div class="sec"><h3>LABEL DATA</h3><ul class="list">' + Object.keys(STR.labels).map(function (k) { return "<li>" + lab(k) + " " + esc(STR.labels[k]) + "</li>"; }).join("") + "</ul></div>" +
+      '<div class="sec"><h3>TENTANG</h3><dl class="kv"><dt>Versi</dt><dd>' + esc(META.VERSION) + "</dd><dt>Hash konfigurasi</dt><dd>" + esc((core.configHash || "").slice(0, 16)) + "…</dd><dt>Kunci tiket Risk Guard</dt><dd>" + esc(core.riskKeyId || "") + '</dd></dl><p class="note">' + esc(STR.ticket) + "</p></div>";
+  }
+  function renderWallet() {
+    const r = core.settings.real, w = D3W.state();
+    let c = "";
+    if (w.status === "CONNECTED") {
+      c = '<dl class="kv"><dt>Status</dt><dd><span class="chip s-hold">TERHUBUNG</span></dd><dt>Alamat publik</dt><dd>' + esc(D3W.short(w.publicKey)) + '</dd><dt>Saldo SOL</dt><dd>' + (w.balanceSol == null ? (w.balanceError ? "UNKNOWN" : "memuat…") : w.balanceSol.toLocaleString("en-US", { maximumFractionDigits: 9 }) + " SOL") + '</dd></dl><div class="mint">' + esc(w.publicKey) + '</div><p class="note">Saldo dibaca dari Solana RPC (PublicNode, getBalance)' + (w.balanceAt ? " · " + hhmm(w.balanceAt) : "") + (w.balanceError ? " · error: " + esc(w.balanceError) : "") + '</p><div class="btns"><button class="btn" type="button" data-act="wallet-balance">Muat ulang saldo</button><button class="btn danger" type="button" data-act="wallet-disconnect">Disconnect</button></div>';
+    } else if (w.status === "NO_PROVIDER") {
+      c = D3W.isIOS()
+        ? '<p class="note">Phantom tidak terdeteksi di browser ini. Di iPhone, buka D3RS di dalam aplikasi Phantom (browser di dalam Phantom), lalu ketuk Connect di sana.</p><div class="btns"><a class="btn" href="' + esc(D3W.browseLink()) + '" rel="noopener noreferrer">Buka di aplikasi Phantom</a></div>'
+        : '<p class="note">Ekstensi Phantom tidak terdeteksi. Pasang Phantom untuk browser ini dari situs resminya, lalu muat ulang halaman.</p><div class="btns"><a class="btn" href="https://phantom.com/download" target="_blank" rel="noopener noreferrer">Install Phantom ↗</a></div>';
+    } else {
+      c = '<div class="btns"><button class="btn" type="button" data-act="wallet-connect"' + (w.status === "CONNECTING" ? " disabled" : "") + ">" + (w.status === "CONNECTING" ? "Menunggu persetujuan di Phantom…" : "Connect Phantom") + "</button></div>";
+    }
+    if (w.error) c += '<p class="note">' + esc(w.error) + "</p>";
+    return '<div class="sec"><h3>PHANTOM (CONNECT SAJA)</h3><div class="lockbox">' + c + '<p class="note">' + esc(STR.wallet) + '</p></div></div>' +
+      '<div class="warnbox">' + esc(STR.real) + '</div>' +
+      '<div class="sec"><h3>BATAS REAL MODE (disimpan, belum aktif)</h3>' +
+      '<div class="field"><label for="r-max">Maks total belanja (SOL)</label><input id="r-max" type="number" min="0" max="0.5" step="0.01" value="' + esc(r.maxSpendSol) + '"></div>' +
+      '<div class="field"><label for="r-per">Maks per trade (SOL)</label><input id="r-per" type="number" min="0" max="0.5" step="0.01" value="' + esc(r.perTradeSol) + '"></div>' +
+      '<div class="field"><label for="r-slip">Slippage maks (%)</label><input id="r-slip" type="number" min="0.1" max="3" step="0.1" value="' + esc(r.slippagePct) + '"></div>' +
+      '<div class="field"><label for="r-loss">Batas rugi harian (SOL)</label><input id="r-loss" type="number" min="0" max="0.5" step="0.01" value="' + esc(r.dailyLossSol) + '"></div>' +
+      '<div class="btns"><button class="btn" type="button" data-act="save-real">Simpan batas</button></div><p class="note">Nilai dibatasi: total ≤ 0,5 SOL, slippage ≤ 3%. Menyimpan batas TIDAK membuka Real Mode.</p></div>';
+  }
+  function renderHelp() {
+    return '<p class="note">' + esc(STR.mode) + '</p><div class="sec"><h3>STATUS TOKEN</h3><ul class="list">' + META.STATUSES.map(function (s) { return "<li>" + chip(s) + " " + esc(STR.statuses[s]) + "</li>"; }).join("") + '</ul></div><div class="sec"><h3>SKOR</h3><p class="note">' + esc(STR.score) + '</p></div><div class="sec"><h3>TIKET RISK GUARD</h3><p class="note">' + esc(STR.ticket) + "</p></div>";
   }
 
-  function animateNumbers() {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    main.querySelectorAll("[data-n]").forEach(function (el) {
-      const target = Number(el.getAttribute("data-n"));
-      const sign = el.getAttribute("data-sign") === "1";
-      const start = performance.now();
-      function tick(now) {
-        const t = Math.min(1, (now - start) / 650);
-        const eased = 1 - Math.pow(1 - t, 3);
-        const current = target * eased;
-        el.textContent = (sign ? "+" : "") + formatNum(current);
-        if (t < 1) requestAnimationFrame(tick);
-        else el.textContent = (sign ? "+" : "") + formatNum(target);
-      }
-      requestAnimationFrame(tick);
-    });
+  function download(name, text, type) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: type }));
+    a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
 
-  function render() {
-    const scroll = main.scrollTop;
-    const key = screenKey();
-    app.dataset.accent = state.tab === "solana" ? "sol" : state.tab === "xau" ? "xau" : state.tab === "journal" ? (state.journalEngine === "xauusd" ? "xau" : "sol") : "neutral";
-    syncChrome();
-    halt.hidden = !state.toggles.emergencyHalt;
-    halt.textContent = state.toggles.emergencyHalt ? S.ui.haltBanner : "";
-    if (state.tab === "home") renderHome();
-    else if (state.tab === "solana") {
-      if (state.solanaId) renderSolanaDetail();
-      else renderSolana();
-    } else if (state.tab === "xau") renderXau();
-    else if (state.tab === "journal") renderJournal();
-    else renderSettings();
-    main.querySelectorAll("[data-fill]").forEach(function (el) { el.style.width = el.getAttribute("data-fill") + "%"; });
-    document.querySelectorAll(".tab").forEach(function (tab) {
-      if (tab.dataset.tab === state.tab) tab.setAttribute("aria-current", "page");
-      else tab.removeAttribute("aria-current");
-    });
-    if (key === lastScreen) main.scrollTop = scroll;
-    else main.scrollTop = 0;
-    lastScreen = key;
-    syncChrome();
-    animateNumbers();
-  }
-
-  function syncChrome() {
-    document.documentElement.lang = lang;
-    const tabs = {
-      home: S.ui.tabHome,
-      solana: S.ui.tabSol,
-      xau: S.ui.tabXau,
-      journal: S.ui.tabJournal,
-      settings: S.ui.tabSettings,
-    };
-    document.querySelectorAll(".tab").forEach(function (tab) {
-      const label = tab.querySelector(".tab-label");
-      if (label && tabs[tab.dataset.tab]) label.textContent = tabs[tab.dataset.tab];
-    });
-    const mode = document.querySelector(".mode-label");
-    if (mode) mode.textContent = S.ui.mode;
-    document.querySelectorAll("[data-lang]").forEach(function (btn) {
-      btn.setAttribute("aria-pressed", btn.dataset.lang === lang ? "true" : "false");
-    });
-    const close = document.querySelector(".sheet-close");
-    if (close) close.textContent = S.ui.close;
-  }
-  function fillSheet() {
-    const item = openHelpId ? S.glossary[openHelpId] : null;
-    if (!item) return;
-    document.getElementById("sheet-title").textContent = item.title;
-    document.getElementById("sheet-body").textContent = item.body;
-    const line = document.getElementById("sheet-en");
-    line.textContent = item.alt ? (lang === "id" ? S.ui.originalTerm + item.alt : item.alt) : "";
-  }
-  function openHelp(id) {
-    if (!S.glossary[id]) return;
-    openHelpId = id;
-    fillSheet();
-    sheet.hidden = false;
-    const close = sheet.querySelector(".sheet-close");
-    if (close) close.focus();
-  }
-  function closeHelp() {
-    openHelpId = null;
-    sheet.hidden = true;
-  }
-  function applyLanguage(next) {
-    const chosen = next === "en" ? "en" : "id";
-    lang = chosen;
-    S = PACKS[lang] || PACKS.id;
-    try { localStorage.setItem("d3rs.lang", lang); } catch (err) { /* the screen still switches */ }
-    render();
-    if (openHelpId) fillSheet();
-  }
-
-  function applyHash() {
-    const next = parseHash();
-    state.tab = next.tab;
-    state.solanaId = next.solanaId;
-    state.journalId = next.journalId;
-    if (state.journalId) {
-      const entry = repo.journalEntry(state.journalId);
-      if (entry) state.journalEngine = entry.engine;
+  /* ---------- Events ---------- */
+  document.addEventListener("click", async function (e) {
+    const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
+    const act = b.dataset.act;
+    if (act === "sheet") return openSheet(b.dataset.sheet, null, !!b.dataset.push);
+    if (act === "close") return closeSheet();
+    if (act === "back") { sheetStack.pop(); return drawSheet(); }
+    if (act === "token") return openSheet("token", b.dataset.mint, !$("sheet-root").hidden);
+    if (act === "filter") { scanFilter = b.dataset.f; return drawSheet(); }
+    if (act === "run") { core.running ? core.pause() : core.start(); return renderHome(); }
+    if (act === "close-pos") {
+      b.disabled = true;
+      const r = await core.sell(b.dataset.mint, "manual (pengguna)");
+      if (!r || !r.ok) toast("Gagal menutup: " + ((r && (r.reason || (r.reasons || []).join(", "))) || "?"), "bad");
+      return refreshSheet();
     }
-    render();
-  }
-
-  app.addEventListener("click", function (event) {
-    const el = event.target.closest("[data-action]");
-    if (!el || !app.contains(el)) return;
-    const action = el.dataset.action;
-    if (action === "help") {
-      openHelp(el.dataset.help);
-      return;
+    if (act === "reset") {
+      if (resetArmed > Date.now()) { resetArmed = 0; await core.resetPortfolio(); eqShown = null; toast("Portofolio simulasi direset", "good"); renderHome(); return drawSheet(); }
+      resetArmed = Date.now() + 4000; drawSheet(); setTimeout(function () { if (resetArmed && resetArmed <= Date.now()) { resetArmed = 0; refreshSheet(); } }, 4100); return;
     }
-    if (action === "close-help") {
-      closeHelp();
-      return;
+    if (act === "export") {
+      const r = await core.exportReport(), ts = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+      if (b.dataset.fmt === "csv") download("d3rs-trades-" + ts + ".csv", r.csv, "text/csv"); else download("d3rs-laporan-" + ts + ".json", r.json, "application/json");
+      core.log("info", "core", "Laporan diekspor (" + b.dataset.fmt + ")");
+      return toast("Laporan diekspor", "good");
     }
-    if (action === "lang") {
-      applyLanguage(el.dataset.lang);
-      return;
-    }
-    if (action === "tab") {
-      const hash = { home: "#/", solana: "#/solana", xau: "#/xau", journal: "#/journal", settings: "#/settings" }[el.dataset.tab];
-      if (hash) go(hash);
-    } else if (action === "open-solana") go("#/solana/" + el.dataset.id);
-    else if (action === "open-journal") go("#/journal/" + el.dataset.id);
-    else if (action === "back") {
-      if (state.tab === "solana") go("#/solana");
-      else if (state.tab === "journal") go("#/journal");
-      else go("#/");
-    } else if (action === "engine") {
-      state.journalEngine = el.dataset.engine;
-      state.journalFilter = "all";
-      if (state.journalId) go("#/journal");
-      else render();
-    } else if (action === "filter") {
-      state.journalFilter = el.dataset.filter;
-      render();
-    } else if (action === "tf") {
-      state.timeframe = el.dataset.tf;
-      render();
-    } else if (action === "section") {
-      state.solanaSection = el.dataset.section;
-      if (state.solanaId) go("#/solana");
-      else render();
-    } else if (action === "range") {
-      state.solanaRange = el.dataset.range;
-      render();
-    } else if (action === "toggle") {
-      state.toggles[el.dataset.key] = !state.toggles[el.dataset.key];
-      saveToggles();
-      render();
-    } else if (action === "stage3") {
-      state.stage3Note = !state.stage3Note;
-      render();
-    } else if (action === "alert") {
-      if (el.dataset.kind === "solana") go("#/solana/" + el.dataset.ref);
-      else if (el.dataset.kind === "xau") {
-        state.timeframe = el.dataset.ref || state.timeframe;
-        go("#/xau");
-      }
-    }
+    if (act === "verify-log") { const r = await D3DB.verifyChain(); const el = $("chain-res"); if (el) el.textContent = "Rantai log: " + r.ok + " entri valid, " + r.bad + " tidak valid."; return; }
+    if (act === "probe") { await core.probe(); return refreshSheet(); }
+    if (act === "save-start") { const v = Number($("f-start").value); if (!(v >= 100 && v <= 1e6)) return toast("Nilai 100 – 1.000.000", "bad"); core.saveSettings({ startBalance: v }); return toast("Disimpan. Berlaku saat reset.", "good"); }
+    if (act === "wallet-connect") { await D3W.connect(); return; }
+    if (act === "wallet-disconnect") { await D3W.disconnect(); return toast("Phantom terputus", "good"); }
+    if (act === "wallet-balance") { await D3W.refreshBalance(); return; }
+    if (act === "save-real") { core.saveSettings({ real: { maxSpendSol: $("r-max").value, perTradeSol: $("r-per").value, slippagePct: $("r-slip").value, dailyLossSol: $("r-loss").value } }); drawSheet(); return toast("Batas disimpan. Real Mode tetap terkunci.", "good"); }
   });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeSheet(); });
 
-  document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape") closeHelp();
+  let raf = 0;
+  function schedule() { if (raf) return; raf = requestAnimationFrame(function () { raf = 0; renderHome(); renderSteps(); refreshSheet(); }); }
+  ["state", "steps", "token", "providers"].forEach(function (ev) { core.on(ev, schedule); });
+  core.on("log", function () { if (!$("sheet-root").hidden && sheetStack.length && sheetStack[sheetStack.length - 1].name === "activity") schedule(); });
+  core.on("trade", function (t) {
+    if (t.side === "BUY") toast("PAPER BUY " + t.symbol + " " + usd(t.position.costUsd) + " (simulasi)", "good");
+    else toast("PAPER SELL " + t.symbol + " " + usd(t.trade.pnlUsd) + " (" + t.trade.reason + ")", t.trade.pnlUsd >= 0 ? "good" : "bad");
   });
-  document.addEventListener("gesturestart", function (event) { event.preventDefault(); });
-  document.addEventListener("touchmove", function (event) {
-    if (event.touches && event.touches.length > 1) event.preventDefault();
-  }, { passive: false });
+  setInterval(function () { if (core.ready) renderMeta(); }, 1000);
+  D3W.on("change", function () { renderWalletBtn(); if (!$("sheet-root").hidden && sheetStack.length && sheetStack[sheetStack.length - 1].name === "wallet") drawSheet(); });
 
-  window.addEventListener("hashchange", applyHash);
-  if (!location.hash) history.replaceState(null, "", location.pathname + location.search + "#/");
-  applyHash();
-
-  if ("serviceWorker" in navigator) {
-    window.addEventListener("load", function () {
-      navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(function (err) { console.error(err); });
-    });
+  /* ---------- Boot ---------- */
+  async function boot() {
+    const ul = $("splash-checks");
+    const names = ["DexScreener", "GeckoTerminal", "RugCheck", "Jupiter Price", "Solana RPC (PublicNode)"];
+    ul.innerHTML = names.map(function (n) { return '<li class="wait" data-n="' + esc(n) + '"><span>' + esc(n) + "</span><b>…</b></li>"; }).join("") + '<li class="wait" data-n="agents"><span>6 agen (Web Worker)</span><b>…</b></li>';
+    function mark(n, ok, txt) { const li = ul.querySelector('[data-n="' + n + '"]'); if (!li) return; li.className = ok ? "ok" : "bad"; li.querySelector("b").textContent = txt; }
+    const t0 = Date.now();
+    let initErr = null;
+    const pInit = core.init().then(function () { mark("agents", true, "SIAP"); }).catch(function (e) { initErr = e; mark("agents", false, "GAGAL"); });
+    const pProbe = core.probe(function (r) { mark(r.name, r.ok, r.ok ? r.ms + " ms" : "NOT CONNECTED"); });
+    await Promise.all([pInit, pProbe]);
+    await new Promise(function (r) { setTimeout(r, Math.max(0, 1200 - (Date.now() - t0))); });
+    $("app").hidden = false;
+    $("splash").classList.add("out");
+    setTimeout(function () { $("splash").hidden = true; }, 400);
+    if (initErr) { toast("GROK CORE gagal dimulai: " + initErr.message, "bad"); $("core-meta").textContent = "Gagal dimulai: " + initErr.message; return; }
+    renderHome(); renderSteps();
+    D3W.init();
   }
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register("sw.js").catch(function () {});
+    let reloaded = false;
+    /* Versi baru aktif: muat ulang sekali (hanya jika sebelumnya sudah ada versi lama). */
+    navigator.serviceWorker.addEventListener("controllerchange", function () { if (reloaded || !hadController) return; reloaded = true; location.reload(); });
+  }
+  window.D3RS = {
+    status: function () { return core.status(); },
+    tryOpen: function (ticket, sig, quote) { return core.engine.open(ticket, sig, quote); },
+    tryClose: function (ticket, sig, quote) { return core.engine.close(ticket, sig, quote, "uji"); },
+    tickets: function () { return D3DB.all("tickets"); },
+    trades: function () { return D3DB.all("sim_trades"); },
+    verifyLog: function () { return D3DB.verifyChain(); },
+    independence: function () { return core.independence(); },
+    selfTest: function () { return core.selfTest(); },
+    wallet: function () { return D3W.state(); },
+  };
+  boot();
 })();
