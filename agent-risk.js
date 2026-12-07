@@ -3,7 +3,7 @@
    Ambang = ESTIMATE untuk Paper Mode; lantai keras ada di kode ini. */
 (function () {
   "use strict";
-  const RULES = { maxTopHolderPct: 30, maxTop10Pct: 60, maxCreatorPct: 10, minLiquidityUsd: 5000, maxLiqMismatchPct: 30, minAgeMin: 20, minLpLockedPct: 50, maxTransferFeePct: 5, maxReportAgeMs: 5 * 60000, maxMarketAgeMs: 3 * 60000, ticketTtlMs: 60000, maxTicketUsd: 250 };
+  const RULES = { maxTopHolderPct: 30, maxTop10Pct: 60, maxCreatorPct: 10, minLiquidityUsd: 5000, maxLiqMismatchPct: 30, minAgeMin: 20, minLpLockedPct: 50, maxTransferFeePct: 5, maxReportAgeMs: 5 * 60000, maxMarketAgeMs: 30000, ticketTtlMs: 60000, maxTicketUsd: 250 };
   let keys = null;
   const reports = new Map();
   async function ensureKeys() { if (!keys) keys = await D3T.generate(); return keys; }
@@ -21,7 +21,7 @@
     const mint = p.mint, fetches = [], reasons = [], flags = [];
     if (!D3U.isMint(mint)) throw new Error("mint tidak sah");
     await ensureKeys();
-    const rc = await D3N.get("rugcheck", "/v1/tokens/" + mint + "/report");
+    const rc = p.rcReport && typeof p.rcReport.ok === "boolean" ? p.rcReport : await D3N.get("rugcheck", "/v1/tokens/" + mint + "/report");   // laporan RugCheck dibagi dari core (1 panggilan per token, bukan 2)
     fetches.push(D3N.logEntry(rc));
     const rpc = await D3N.rpc("getAccountInfo", [mint, { encoding: "jsonParsed", commitment: "confirmed" }]);
     fetches.push(D3N.logEntry(rpc));
@@ -79,7 +79,8 @@
         if (out.creatorPct > RULES.maxCreatorPct) veto("R7", "Kreator memegang " + out.creatorPct.toFixed(1) + "%");
       }
       out.rcLiquidityUsd = D3U.num(d.totalMarketLiquidity);
-      if (out.rcLiquidityUsd == null) veto("R8", "Likuiditas (RugCheck) UNKNOWN");
+      if (out.rcLiquidityUsd != null && out.rcLiquidityUsd <= 0) out.rcLiquidityUsd = null;   // 0 dari RugCheck = tidak ada data, BUKAN nilai
+      if (out.rcLiquidityUsd == null) veto("R8", "Likuiditas (RugCheck) UNKNOWN (kosong/0)");
       else if (out.rcLiquidityUsd < RULES.minLiquidityUsd) veto("R8", "Likuiditas $" + Math.round(out.rcLiquidityUsd) + " (< $" + RULES.minLiquidityUsd + ")");
       const ext = d.token_extensions || {};
       out.extensions = { permanentDelegate: !!ext.permanentDelegate, nonTransferable: !!ext.nonTransferable, transferFee: ext.transferFeeConfig ? true : false, defaultFrozen: ext.defaultAccountState === "frozen" || (ext.defaultAccountState && ext.defaultAccountState.state === "frozen") || false, transferHook: !!(ext.transferHook && ext.transferHook.programId) };
@@ -104,6 +105,9 @@
     if (p.side !== "BUY" && p.side !== "SELL") return { ok: false, reasons: ["sisi tidak dikenal"] };
     if (p.side === "BUY") {
       const r = reports.get(p.mint), m = p.market || {};
+      if (m.dataConflict) refuse.push("DATA CONFLICT sumber harga > 20% (DexScreener vs Jupiter) — trade dilewati");
+      if (p.sellable === false) refuse.push("SELLABILITY: " + String(p.sellableWhy || "tidak ada rute jual Jupiter").slice(0, 120));
+      if (p.dailyHalt) refuse.push("DAILY LOSS LIMIT HIT: " + String(p.dailyHalt).slice(0, 160));
       if (!r) refuse.push("R0 belum ada laporan Risk Guard sendiri untuk token ini");
       else {
         if (r.veto) refuse.push("Diveto: " + r.reasons.map(function (x) { return x.rule; }).join(","));
@@ -121,8 +125,9 @@
       if (!(m.priceUsd > 0)) refuse.push("harga UNKNOWN");
     }
     if (refuse.length) return { ok: false, reasons: refuse };
+    if (p.dry) return { ok: true, dry: true };
     const r = reports.get(p.mint);
-    const ticket = { v: 1, id: D3U.uuid(), issuer: "risk-guard", side: p.side, mint: p.mint, maxUsd: Math.min(Number(p.maxUsd) || 0, RULES.maxTicketUsd), riskReportHash: r ? r.hash : null, reason: p.reason || null, issuedAt: now, expiresAt: now + RULES.ticketTtlMs };
+    const ticket = { v: 1, id: D3U.uuid(), issuer: "risk-guard", side: p.side, mint: p.mint, maxUsd: Math.min(Number(p.maxUsd) || 0, RULES.maxTicketUsd), riskReportHash: r ? r.hash : null, reason: p.reason || null, fraction: p.side === "SELL" && p.fraction != null ? Math.max(0.01, Math.min(1, Number(p.fraction) || 1)) : undefined, issuedAt: now, expiresAt: now + RULES.ticketTtlMs };
     const sig = await D3T.sign(k.privateKey, ticket);
     return { ok: true, ticket: ticket, sig: sig };
   }

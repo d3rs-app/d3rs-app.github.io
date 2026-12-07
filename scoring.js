@@ -2,8 +2,10 @@
    Bobot = ESTIMATE (bagian 7.3 AUDIT-PLAN). Skor bukan jaminan dan bukan saran transaksi. */
 (function (root) {
   "use strict";
-  const WEIGHTS = { liquidity: 20, activity: 15, holders: 15, contract: 20, momentum: 10, smartMoney: 10, reliability: 10 };
-  const MIN_COVERAGE = 60;
+  /* v0.5.0 (review strategi mt5 #1): keamanan (likuiditas+kontrak+holder) = GATE, bukan alpha: bobot turun ke ~32% dari skor. Momentum/arus 5 mnt + aktivitas = ~68%. "Keandalan data" DIKELUARKAN dari skor (kualitas data bukan edge); tetap tampil sebagai info dan lewat batas cakupan. Semua bobot = ESTIMATE/HYPOTHESIS. */
+  const WEIGHTS = { liquidity: 10, activity: 20, holders: 8, contract: 10, momentum: 40, smartMoney: 12 };
+  const INFO_ONLY = ["reliability"];
+  const MIN_COVERAGE = 50;
   function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
   function dims(rep) {
     const m = rep.market || {}, s = rep.smart || {}, r = rep.risk || {}, d = rep.debate || {};
@@ -65,11 +67,11 @@
   }
   /* Klasifikasi. Veto Risk Guard selalu menang. */
   function classify(sc, riskVeto) {
-    if (riskVeto) return "HIGH RISK";
+    if (riskVeto) return "AVOID";
     if (sc.total == null) return "SKIPPED";
     if (sc.total >= 65) return "PAPER BUY";
     if (sc.total >= 50) return "WATCHLIST";
     return "SKIPPED";
   }
-  root.D3S = { WEIGHTS: WEIGHTS, MIN_COVERAGE: MIN_COVERAGE, dims: dims, score: score, classify: classify };
+  root.D3S = { INFO_ONLY: INFO_ONLY, WEIGHTS: WEIGHTS, MIN_COVERAGE: MIN_COVERAGE, dims: dims, score: score, classify: classify };
 })(typeof self !== "undefined" ? self : globalThis);

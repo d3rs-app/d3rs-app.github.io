@@ -21,21 +21,24 @@
   async function analyze() {
     const fetches = [], list = [];
     const r1 = await D3N.get("geckoterminal", "/api/v2/networks/solana/trending_pools?page=1&include=base_token");
-    fetches.push(D3N.logEntry(r1)); gtPools(r1, "GeckoTerminal trending", list);
+    const srcs = []; let n0 = list.length;
+    fetches.push(D3N.logEntry(r1)); gtPools(r1, "GeckoTerminal trending", list); srcs.push({ name: "GeckoTerminal trending", ok: r1.ok, count: list.length - n0, error: r1.error }); n0 = list.length;
     const r2 = await D3N.get("geckoterminal", "/api/v2/networks/solana/new_pools?page=1&include=base_token");
-    fetches.push(D3N.logEntry(r2)); gtPools(r2, "GeckoTerminal new_pools", list);
+    fetches.push(D3N.logEntry(r2)); gtPools(r2, "GeckoTerminal new_pools", list); srcs.push({ name: "GeckoTerminal new_pools", ok: r2.ok, count: list.length - n0, error: r2.error }); n0 = list.length;
     const r3 = await D3N.get("dexscreener", "/token-profiles/latest/v1");
     fetches.push(D3N.logEntry(r3));
+    srcs.push({ name: "DexScreener profil token", ok: r3.ok, count: 0, error: r3.error });
     if (r3.ok && Array.isArray(r3.data)) r3.data.forEach(function (p) {
       if (p.chainId === "solana" && D3U.isMint(p.tokenAddress) && !BASE_SKIP[p.tokenAddress]) list.push({ mint: p.tokenAddress, symbol: "?", name: "", pool: null, dex: null, createdAt: null, reserveUsd: null, fdvUsd: null, source: "DexScreener profiles" });
     });
+    srcs[2].count = list.length - n0;
     const seen = new Map();
     list.forEach(function (c) {
       const e = seen.get(c.mint);
       if (e) { if (e.sources.indexOf(c.source) < 0) e.sources.push(c.source); if (e.symbol === "?" && c.symbol) e.symbol = c.symbol; if (!e.pool && c.pool) e.pool = c.pool; }
       else { c.sources = [c.source]; seen.set(c.mint, c); }
     });
-    return { candidates: Array.from(seen.values()), fetch: fetches };
+    return { candidates: Array.from(seen.values()), fetch: fetches, sources: srcs };
   }
   self.AGENT = { analyze: analyze };
 })();

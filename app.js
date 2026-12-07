@@ -1,21 +1,32 @@
-/* D3RS v0.4.0 UI: satu layar + bottom sheet. PAPER MODE. Tidak ada kode wallet di file ini. */
+/* D3RS v0.5.0 UI: satu layar + bottom sheet. PAPER MODE (HIGH-RISK FLIP, simulasi). Tidak ada kode wallet; Phantom tidak dimuat/dihubungkan. */
 (function () {
   "use strict";
-  const $ = function (id) { return document.getElementById(id); };
-  const META = window.D3CORE_META, STR = window.D3STR;
+  const DUMMY = {};
+  const $ = function (id) { return document.getElementById(id) || DUMMY[id] || (DUMMY[id] = document.createElement("div")); };   // elemen yang tidak ada di layar ini -> penampung kosong, tidak error
+  const META = window.D3CORE_META, STR = window.D3STR, PR = window.D3PRESETS;
   const core = new D3Core();
-  let sheetStack = [], scanFilter = "Semua", lastTape = "", eqShown = null, eqAnim = null, resetArmed = 0;
+  const VKEY = "d3rs.view";
+  let sheetStack = [], scanCat = "Semua", lastTape = "", eqShown = null, eqAnim = null, resetArmed = 0;
+  let view = (function () { try { const v = localStorage.getItem(VKEY); return PR.ORDER.indexOf(v) >= 0 ? v : PR.ORDER[0]; } catch (e) { return PR.ORDER[0]; } })();
+  let nav = "home", tab = "watch", chipF = null;
+  const CHIPS = ["Trending", "Baru", "pump.fun", "Momentum", "Extreme", "Avoid"];
+  const CATS = ["EXTREME OPPORTUNITY", "MOMENTUM", "HIGH RISK", "WATCHLIST", "AVOID"];
 
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function usd(x, d) { if (x == null || !isFinite(x)) return "UNKNOWN"; return (x < 0 ? "-$" : "$") + Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: d == null ? 2 : d, maximumFractionDigits: d == null ? 2 : d }); }
+  function sgn(x, d) { if (x == null || !isFinite(x)) return "UNKNOWN"; return (x >= 0 ? "+" : "-") + usd(Math.abs(x), d); }
   function big(x) { if (x == null || !isFinite(x)) return "UNKNOWN"; const a = Math.abs(x); return a >= 1e9 ? "$" + (x / 1e9).toFixed(2) + "B" : a >= 1e6 ? "$" + (x / 1e6).toFixed(2) + "M" : a >= 1e3 ? "$" + (x / 1e3).toFixed(1) + "K" : "$" + x.toFixed(0); }
   function price(x) { if (x == null || !isFinite(x)) return "UNKNOWN"; if (x >= 1) return "$" + x.toFixed(x >= 100 ? 2 : 4); const s = x.toPrecision(4); return "$" + (Number(s) < 1e-6 ? Number(s).toExponential(3) : s); }
   function pct(x, d) { if (x == null || !isFinite(x)) return "UNKNOWN"; return (x >= 0 ? "+" : "") + x.toFixed(d == null ? 2 : d) + "%"; }
+  function num(x, d) { return x == null || !isFinite(x) ? "—" : x.toFixed(d == null ? 2 : d); }
   function cls(x) { return x == null ? "flat" : x > 0.0001 ? "up" : x < -0.0001 ? "down" : "flat"; }
-  function hhmm(t) { const d = new Date(t); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
+  function p2(n) { return String(n).padStart(2, "0"); }
+  function hhmm(t) { const d = new Date(t); return p2(d.getHours()) + ":" + p2(d.getMinutes()); }
+  function hhmmss(t) { const d = new Date(t); return p2(d.getHours()) + ":" + p2(d.getMinutes()) + ":" + p2(d.getSeconds()); }
   function ago(t) { const s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 60 ? s + " dtk" : s < 3600 ? Math.round(s / 60) + " mnt" : Math.round(s / 3600) + " jam"; }
-  function chipCls(s) { return { "HOLDING (SIMULATED)": "s-hold", "PAPER BUY": "s-buy", "PAPER SELL": "s-sell", "HIGH RISK": "s-risk", "WATCHLIST": "s-watch", "ANALYZING": "s-work", "RUG CHECK": "s-work", "SCANNING": "s-work" }[s] || ""; }
-  function chip(s) { return '<span class="chip ' + chipCls(s) + '">' + esc(s) + "</span>"; }
+  function statCls(s) { return { "HOLDING (SIMULATED)": "s-hold", "PAPER BUY": "s-buy", "PAPER SELL": "s-sell", "AVOID": "s-risk", "WATCHLIST": "s-watch", "ANALYZING": "s-work", "RUG CHECK": "s-work", "SCANNING": "s-work" }[s] || ""; }
+  function chip(s) { return '<span class="chip ' + statCls(s) + '">' + esc(s) + "</span>"; }
+  function catChip(c) { return c ? '<span class="chip c-' + esc(String(c).split(" ")[0]) + '">' + esc(c) + "</span>" : ""; }
   function lab(l) { return '<span class="chip l-' + esc(l) + '">' + esc(l) + "</span>"; }
   function toast(msg, kind) {
     const el = document.createElement("div");
@@ -23,6 +34,31 @@
     $("toasts").appendChild(el);
     setTimeout(function () { el.remove(); }, 4200);
   }
+  function eng(b) { return core.engines[b || view] || core.engine; }
+  function bookName(b) { return PR.PRESETS[b].short; }
+  /* Logo token: lingkaran inisial netral di bawah; <img> hanya bila URL lolos allowlist (cdn.dexscreener.com / static.datapi.jup.ag). Gagal muat -> disembunyikan, inisial tetap. */
+  function ico(mint, symbol, big_) {
+    const url = core.logoFor(mint);
+    return '<span class="ico' + (big_ ? " lg" : "") + '" data-mint="' + esc(mint) + '"><span class="ini">' + esc(D3U.initials(symbol, mint)) + "</span>" + (url ? '<img src="' + esc(url) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : "") + "</span>";
+  }
+  document.addEventListener("error", function (e) {
+    const el = e.target;
+    if (el && el.tagName === "IMG" && el.parentNode && el.parentNode.classList && el.parentNode.classList.contains("ico")) { core.logoFailed(el.parentNode.dataset.mint); el.remove(); }
+  }, true);
+  const dupSyms = function () { const c = {}; core.tokens.forEach(function (t) { const k = String(t.symbol || "").toLowerCase(); c[k] = (c[k] || 0) + 1; }); return c; };
+  function symLabel(t, dup) { const k = String(t.symbol || "").toLowerCase(); return esc(t.symbol || "?") + (dup && dup[k] > 1 ? '<span class="dis">…' + esc(t.mint.slice(-4)) + "</span>" : ""); }
+
+  /* ---------- Ikon agen: monoline emas orisinal (bukan logo Grok/xAI) ---------- */
+  const SV = function (inner) { return '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + "</svg>"; };
+  const AICON = {
+    scout: SV('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><path d="M12 12l6-6"/><circle cx="12" cy="12" r=".9" fill="currentColor"/>'),
+    market: SV('<path d="M6 4v3M6 15v4M12 6v2M12 16v3M18 3v4M18 13v5"/><rect x="4.5" y="7" width="3" height="8" rx=".6"/><rect x="10.5" y="8" width="3" height="8" rx=".6"/><rect x="16.5" y="7" width="3" height="6" rx=".6"/>'),
+    smartmoney: SV('<path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M12 10.2v3.6M10.6 11.3c.4-.5 2.4-.5 2.8 0M10.6 12.7c.4.5 2.4.5 2.8 0" stroke-width="1"/>'),
+    risk: SV('<path d="M12 3l7.5 2.8v5.6c0 4.6-3.2 7.8-7.5 9.6-4.3-1.8-7.5-5-7.5-9.6V5.8z"/><path d="M8.6 12.2l2.5 2.5 4.4-5"/>'),
+    debate: SV('<path d="M3 5.5h11v7H8l-3 2.5v-2.5H3z"/><path d="M17 9.5h4v7h-2v2.2l-2.6-2.2H11v-2"/>'),
+    report: SV('<path d="M4 20V4M4 20h16"/><rect x="7" y="12" width="2.6" height="5.5" rx=".5"/><rect x="12" y="9" width="2.6" height="8.5" rx=".5"/><path d="M6.5 8l4-3 3.5 2.2L19 3.5"/>'),
+  };
+  const CORE_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5z"/><circle cx="12" cy="12" r="2.6"/><path d="M12 9.4V2.5M14.3 13.3l5.9 3.4M9.7 13.3l-5.9 3.4"/></svg>';
 
   /* ---------- Home ---------- */
   function setEquity(v) {
@@ -36,94 +72,260 @@
       if (k < 1) eqAnim = requestAnimationFrame(step);
     })(t0);
   }
+  function renderSeg() {
+    $("seg-book").innerHTML = PR.ORDER.map(function (b) { return '<button type="button" role="tab" data-act="view" data-book="' + b + '" class="b-' + b + (b === view ? " on" : "") + '">' + esc(bookName(b)) + "</button>"; }).join("");
+  }
+  function renderBanner() {
+    const msgs = [], bad = [];
+    const ds = core.dataState();
+    if (ds.state === "DEMO DATA") msgs.push("DEMO DATA: " + ds.why);
+    if (core.ready && !core.risk.ready) bad.push("Risk Guard TIDAK TERSEDIA (" + (core.risk.error || "?") + "): entri & keluar diblokir (tanpa tiket); mencoba lagi otomatis.");
+    if (core.ready) core.books().forEach(function (b) { const s = eng(b).stats(); if (!s.ledgerOk) bad.push("LEDGER MISMATCH di buku " + bookName(b) + ": " + s.ledgerDiffs.join("; ")); });
+    if (core.ready) core.books().forEach(function (b) { const dl = eng(b).dailyLoss(); if (dl.hit) bad.push("DAILY LOSS LIMIT HIT (" + bookName(b) + "): rugi " + dl.lossPct.toFixed(1) + "% dari total saldo awal hari (batas " + dl.limitPct.toFixed(0) + "%). BUY baru dihentikan sampai " + hhmm(dl.resetAt) + " besok; posisi terbuka tidak dijual paksa."); });
+    if (core.halt) bad.unshift((core.halt.mode === "EMERGENCY" ? "PAUSE DARURAT" : "KEGAGALAN VALIDASI KRITIS") + ": " + core.halt.reason + " · keputusan & BUY baru dihentikan; posisi terbuka tidak dijual paksa. Buka Agents → Independensi untuk melanjutkan.");
+    const el = $("banner");
+    if (!msgs.length && !bad.length) { el.hidden = true; return; }
+    el.hidden = false; el.className = "banner" + (bad.length ? " bad" : ""); el.textContent = bad.concat(msgs).join(" · ");
+  }
+  function renderChip() {
+    const ds = core.dataState(), el = $("data-chip");
+    el.textContent = ds.state; el.className = "dchip " + (ds.state === "LIVE DATA" ? "live" : ds.state === "DEMO DATA" ? "demo" : "none");
+    el.title = ds.why;
+    $("data-why").textContent = ds.at ? "fetch terakhir " + hhmmss(ds.at) : ds.why;
+  }
+  function renderProg() {
+    const p = core.progress, el = $("core-prog"), pf = core.pump && core.pump.status();
+    const a = "diproses " + p.processed + " · sisa antrean " + core.queue.length + " · gagal " + p.failed + " · data tak tersedia " + p.dataUnavailable + " · dibuang " + p.dropped;
+    const pump = pf ? " · pump.fun: " + (pf.state === "LIVE" ? "LIVE " + pf.counts.create + " baru/" + pf.counts.migrate + " lulus" : pf.state === "DIJEDA" || pf.state === "MENUNGGU" ? pf.state : "TIDAK TERSEDIA (" + (pf.error || "?") + ")") : "";
+    el.textContent = a + pump;
+  }
   function renderHome() {
     if (!core.engine) return;
-    const st = core.engine.stats(), dc = core.decisions();
+    renderSeg(); renderBanner(); renderChip();
+    const e = eng(), st = e.stats(), dc = core.decisions();
     setEquity(st.equity);
-    $("pnl-since").textContent = "PNL • SEJAK " + hhmm(st.startedAt);
-    const pp = $("pnl-pct"); pp.textContent = pct(st.pnlPct); pp.className = "pill " + cls(st.pnlPct);
+    $("pnl-since").textContent = "PNL • " + esc(bookName(view)).toUpperCase() + " • SEJAK " + hhmm(st.startedAt);
+    const pp = $("pnl-pct");
+    if (st.dailyLoss.hit) { pp.textContent = "DAILY LOSS LIMIT HIT"; pp.className = "pill down"; }
+    else if (st.status === "NO_TRADE") { pp.textContent = "NO TRADE"; pp.className = "pill flat"; } else { pp.textContent = pct(st.pnlPct); pp.className = "pill " + cls(st.pnlPct); }
     const sol = core.sol && core.sol.priceUsd;
-    $("pnl-sol").textContent = sol ? (st.pnl >= 0 ? "+" : "") + (st.pnl / sol).toFixed(3) + " SOL" : "SOL: UNKNOWN";
-    $("pnl-sol").className = "num sub " + (sol ? cls(st.pnl) : "");
+    $("pnl-sol").textContent = st.status === "NO_TRADE" ? "belum ada entri" : sol ? (st.pnl >= 0 ? "+" : "") + (st.pnl / sol).toFixed(3) + " SOL (ESTIMATE)" : "SOL: UNKNOWN";
+    $("pnl-sol").className = "num sub " + (sol && st.status !== "NO_TRADE" ? cls(st.pnl) : "");
     $("roi").textContent = "ROI " + st.roi.toFixed(2) + "x";
-    $("eq-note").textContent = "Saldo virtual " + usd(st.start, 0) + " · kas " + usd(st.cash);
+    $("eq-note").textContent = st.status === "NO_TRADE" ? "Saldo virtual " + usd(st.start, 0) + " · kas " + usd(st.cash) : "Kas " + usd(st.cash) + " + posisi " + usd(st.positionsValue) + " (mark ESTIMATE" + (st.marks.stale || st.marks.entryOnly ? " · MARK STALE " + (st.marks.stale + st.marks.entryOnly) : "") + ")";
     if (st.best) { $("st-best").textContent = pct(st.best.pnlPct, 1); $("st-best").className = "v num " + cls(st.best.pnlPct); $("st-best-s").textContent = st.best.symbol; }
-    else { $("st-best").textContent = "—"; $("st-best").className = "v num"; $("st-best-s").textContent = "belum ada"; }
+    else { $("st-best").textContent = "—"; $("st-best").className = "v num"; $("st-best-s").textContent = st.status === "NO_TRADE" ? "NO TRADE" : "belum ada selesai"; }
     if (st.worst) { $("st-worst").textContent = pct(st.worst.pnlPct, 1); $("st-worst").className = "v num " + cls(st.worst.pnlPct); $("st-worst-s").textContent = st.worst.symbol; }
-    else { $("st-worst").textContent = "—"; $("st-worst").className = "v num"; $("st-worst-s").textContent = "belum ada"; }
+    else { $("st-worst").textContent = "—"; $("st-worst").className = "v num"; $("st-worst-s").textContent = st.status === "NO_TRADE" ? "NO TRADE" : "belum ada selesai"; }
     $("st-win").textContent = st.winRate == null ? "—" : st.winRate.toFixed(0) + "%";
-    $("st-win-s").textContent = st.closedCount + " trade · " + st.open + " buka";
-    $("st-skip").textContent = String((dc["SKIPPED"] || 0) + (dc["HIGH RISK"] || 0));
-    $("st-skip-s").textContent = (dc["HIGH RISK"] || 0) + " high risk";
+    $("st-win-s").textContent = st.closedCount ? st.closedCount + " trade · " + st.open + " buka" : st.open ? "BELUM ADA TRADE SELESAI · " + st.open + " buka" : "NO TRADE";
+    $("st-skip").textContent = String((dc["SKIPPED"] || 0) + (dc["AVOID"] || 0));
+    $("st-skip-s").textContent = (dc["AVOID"] || 0) + " avoid";
     $("q-scan").textContent = String(core.tokens.size);
-    $("q-pos").textContent = String(st.open);
-    renderWalletBtn();
-    $("chart-dd").textContent = "Max DD " + st.maxDrawdownPct.toFixed(2) + "%";
-    renderCurve();
-    renderRun();
-    renderMeta();
-    renderDone();
-    renderTape();
-    renderDot();
+    let open = 0; core.books().forEach(function (b) { open += Object.keys(eng(b).state.positions).length; });
+    $("q-pos").textContent = String(open);
+    const cr = D3M.candles(e.state.curve);
+    $("chart-dd").textContent = "Max DD " + (st.maxDrawdownPct == null ? "—" : st.maxDrawdownPct.toFixed(2) + "%") + (chartMode() === "candle" && cr.candles.length ? " · candle " + bucketLabel(cr.bucketMs) + " · " + cr.candles.length : chartMode() === "line" ? " · garis" : "");
+    renderCurve(); renderRun(); renderMeta(); renderProg(); renderCmpMini(); renderDone(); renderTrades(); renderTape(); renderDot();
+    renderHero(st, e); renderTopTrades(); renderList(); renderViews(); renderBell();
   }
-  function renderWalletBtn() {
-    const w = D3W.state();
-    $("q-wal").textContent = w.status === "CONNECTED" ? D3W.short(w.publicKey) : "Connect";
-    $("q-wal").className = "qn" + (w.status === "CONNECTED" ? " on" : "");
+  /* ---------- Tampilan baru (gaya aplikasi bersih): hero, Top Trades, tab, chip, baris token ---------- */
+  function renderHero(st, e) {
+    const cv = e.state.curve || [], now = Date.now(), el = $("chg24");
+    if (cv.length < 2 || st.status === "NO_TRADE" && cv.length < 3) { el.innerHTML = '<span class="flat">NO TRADE · belum ada perubahan</span>'; return; }
+    let ref = null; for (let i = 0; i < cv.length; i++) { if (cv[i].t >= now - 86400000) { ref = i ? cv[i - 1] : cv[0]; break; } }
+    if (!ref) ref = cv[cv.length - 1];
+    const full = cv[0].t <= now - 86400000, d = st.equity - ref.e, p = ref.e ? d / ref.e * 100 : null;
+    el.innerHTML = '<span class="' + cls(d) + '">' + (d >= 0 ? "▲ " : "▼ ") + usd(Math.abs(d)) + " (" + pct(p) + ")</span> <span class=\"sub\">" + (full ? "24 jam" : "sejak " + hhmm(cv[0].t) + " (riwayat < 24 jam)") + "</span>";
   }
-  function renderCurve() {
-    const c = core.engine.state.curve, W = 360, H = 110, svg = $("curve");
-    let pts = c.length >= 2 ? c : [c[0], { t: c[0].t + 1, e: c[0].e }];
+  function allOpen() { const o = []; core.books().forEach(function (b) { const ps = eng(b).state.positions; Object.keys(ps).forEach(function (m) { o.push({ p: ps[m], b: b }); }); }); return o; }
+  function renderTopTrades() {
+    const arr = [], tn = $("tt-note");
+    core.books().forEach(function (b) { (eng(b).state.closed || []).forEach(function (t) { arr.push({ mint: t.mint, sym: t.symbol, pnl: t.pnlUsd, pct: t.pnlPct, b: b, open: false }); }); });
+    allOpen().forEach(function (x) { const p = x.p, v = p.qty * p.lastPrice - p.costUsd; arr.push({ mint: p.mint, sym: p.symbol, pnl: v, pct: p.costUsd ? v / p.costUsd * 100 : null, b: x.b, open: true }); });
+    arr.sort(function (a, b) { return b.pnl - a.pnl; });
+    const top = arr.slice(0, 10);
+    $("toptrades").innerHTML = top.length ? top.map(function (x) { return '<button type="button" class="tcard" data-act="token" data-mint="' + esc(x.mint) + '">' + ico(x.mint, x.sym) + '<span class="ts">' + esc(x.sym) + '</span><span class="tp num ' + cls(x.pnl) + '">' + sgn(x.pnl) + '</span><span class="tb">' + esc(bookName(x.b)) + (x.open ? " · OPEN" : "") + "</span></button>"; }).join("") : '<div class="tempty">NO TRADE · belum ada trade paper tercatat. Kartu ini hanya diisi dari trade paper nyata.</div>';
+    tn.textContent = top.length ? "dari " + arr.length + " trade tercatat" : "";
+  }
+  function catBadge(c) { return c ? '<span class="cb c-' + esc(String(c).split(" ")[0]) + '">' + esc(c === "EXTREME OPPORTUNITY" ? "EXTREME" : c) + "</span>" : ""; }
+  function fRow(t) {
+    const m = t.market || {}, pc = m.priceChange || {}, ch = pc.h24 != null ? pc.h24 : pc.h1, chl = pc.h24 != null ? "24j" : "1j", vol = m.volume ? (m.volume.h24 != null ? m.volume.h24 : m.volume.h1) : null;
+    const px = m.priceUsd != null ? price(m.priceUsd) : t.status === "SCANNING" || t.status === "ANALYZING" ? "menunggu" : "UNKNOWN";
+    return '<li><button type="button" class="row-btn frow" data-act="token" data-mint="' + esc(t.mint) + '">' + ico(t.mint, t.symbol) + '<div class="fmid"><div class="fsym">' + esc(t.symbol || t.mint.slice(0, 4) + "…") + " " + catBadge(t.category) + '</div><div class="fsub">Vol ' + (vol == null ? "UNKNOWN" : big(vol)) + " · MC " + (m.marketCap == null ? "UNKNOWN" : big(m.marketCap)) + '</div></div><div class="frt"><div class="fpx num">' + px + '</div><div class="fch num ' + cls(ch) + '">' + (ch == null ? "—" : (ch >= 0 ? "▲ " : "▼ ") + Math.abs(ch).toFixed(1) + "% " + chl) + "</div></div></button></li>";
+  }
+  function chipMatch(t, f) {
+    const src = (t.sources || []).join("|");
+    if (f === "Trending") return /trending/i.test(src);
+    if (f === "Baru") return /new_pools|via PumpPortal \(LIVE\)/.test(src) && !/graduation/.test(src) || Date.now() - (t.firstSeen || 0) < 1800000;
+    if (f === "pump.fun") return /pump/i.test(src) || !!t.pump;
+    if (f === "Momentum") return t.category === "MOMENTUM";
+    if (f === "Extreme") return D3PRESETS.extremeCandidate(t);   // kandidat EXTREME MODE (pre-filter; Risk Guard tetap memutuskan)
+    if (f === "Avoid") return t.category === "AVOID" || t.status === "AVOID";
+    return true;
+  }
+  function tokenList(which, q) {
+    let arr = Array.from(core.tokens.values());
+    if (which === "watch") arr = arr.filter(function (t) { return ["WATCHLIST", "HOLDING (SIMULATED)", "PAPER BUY"].indexOf(t.status) >= 0 && t.category !== "AVOID"; });
+    if (chipF && which !== "search") arr = arr.filter(function (t) { return chipMatch(t, chipF); });
+    if (q) { const s = q.toLowerCase(); arr = arr.filter(function (t) { return String(t.symbol || "").toLowerCase().indexOf(s) >= 0 || String(t.name || "").toLowerCase().indexOf(s) >= 0 || String(t.mint).toLowerCase().indexOf(s) >= 0; }); }
+    arr.sort(function (a, b) { return (b.analyzedAt || b.firstSeen || 0) - (a.analyzedAt || a.firstSeen || 0); });
+    return arr;
+  }
+  function renderList() {
+    document.querySelectorAll(".tabs button").forEach(function (b) { b.classList.toggle("on", b.dataset.tab === tab); });
+    $("chips").hidden = tab === "pos";
+    $("chips").innerHTML = CHIPS.map(function (c) { return '<button type="button" class="chipb' + (chipF === c ? " on" : "") + '" data-act="chipf" data-chip="' + esc(c) + '">' + esc(c) + "</button>"; }).join("");
+    const el = $("list");
+    if (tab === "pos") { const o = openSection(core.books()); el.innerHTML = o.n ? o.h : '<p class="empty">Belum ada posisi paper terbuka.</p>'; return; }
+    const arr = tokenList(tab), shown = arr.slice(0, 40);
+    el.innerHTML = shown.length ? '<ul class="list">' + shown.map(fRow).join("") + "</ul>" + (arr.length > shown.length ? '<p class="note">' + shown.length + " dari " + arr.length + " token. Gunakan Cari untuk menemukan token lain.</p>" : "") : '<p class="empty">' + (tab === "watch" ? "Watchlist kosong: belum ada token yang lolos analisis" + (chipF ? " untuk filter " + esc(chipF) : "") + "." : "Belum ada token" + (chipF ? " untuk filter " + esc(chipF) : "") + ". Tekan Mulai Simulasi.") + "</p>";
+  }
+  function renderBell() { const bad = !!core.halt || core.books().some(function (b) { return !eng(b).stats().ledgerOk; }); $("bell-dot").hidden = !bad; }
+  function showView(v) {
+    nav = v;
+    ["home", "search", "agents", "history", "settings"].forEach(function (n) { $("view-" + n).hidden = n !== v; });
+    document.querySelectorAll(".tabbar button").forEach(function (b) { b.classList.toggle("on", b.dataset.view === v); });
+    window.scrollTo(0, 0); renderViews(true);
+  }
+  function renderViews(force) {
+    if (nav === "history") { const el = $("history-body"); el.innerHTML = '<h2 class="vt">Riwayat trade</h2>' + renderHistory(); }
+    else if (nav === "settings") { if (force || !document.activeElement || !document.activeElement.matches("input,textarea")) { const el = $("settings-body"), y = window.scrollY; el.innerHTML = '<h2 class="vt">Pengaturan</h2>' + renderSettings(); if (!force) window.scrollTo(0, y); } }
+    else if (nav === "search") renderSearch();
+  }
+  function renderSearch() { const q = $("q").value.trim(), el = $("search-body"); if (D3U.isMint(q)) { el.innerHTML = '<div class="btns"><button class="btn primary" type="button" data-act="buy-open" data-mint="' + esc(q) + '">Beli (PAPER) CA ini</button></div>'; return; } const arr = tokenList("search", q).slice(0, 40); el.innerHTML = arr.length ? '<ul class="list">' + arr.map(fRow).join("") + "</ul>" : '<p class="empty">' + (q ? "Tidak ada token yang cocok di data yang sudah dipindai." : "Ketik simbol, nama, atau mint. Hanya token yang sudah dipindai yang bisa dicari.") + "</p>"; }
+  function ext(mint, short) {
+    if (!D3U.isMint(mint)) return "";
+    const m = encodeURIComponent(mint);
+    return '<div class="ext"><a class="lnk" href="https://pump.fun/coin/' + m + '" target="_blank" rel="noopener noreferrer">Buka di pump.fun</a><a class="lnk" href="https://gmgn.ai/sol/token/' + m + '" target="_blank" rel="noopener noreferrer">Buka di GMGN</a><a class="lnk" href="https://dexscreener.com/solana/' + m + '" target="_blank" rel="noopener noreferrer">Buka di DexScreener</a><a class="lnk" href="https://birdeye.so/token/' + m + '?chain=solana" target="_blank" rel="noopener noreferrer">Birdeye</a></div>' + (short ? "" : '<p class="note">Tautan membuka situs luar di tab baru; D3RS tidak mengirim data apa pun ke situs itu.</p>');
+  }
+  /* Candlestick SVG murni (tanpa pustaka). Hijau = naik (close >= open), merah = turun; sumbu pendek = high/low dalam bucket. */
+  function candleSvg(cs, W, H, base) {
     let lo = Infinity, hi = -Infinity;
-    pts.forEach(function (p) { lo = Math.min(lo, p.e); hi = Math.max(hi, p.e); });
-    const pad = Math.max((hi - lo) * 0.15, hi * 0.002, 0.5); lo -= pad; hi += pad;
-    const t0 = pts[0].t, t1 = pts[pts.length - 1].t || t0 + 1;
-    const xy = pts.map(function (p) { return [((p.t - t0) / Math.max(1, t1 - t0)) * W, H - 4 - ((p.e - lo) / (hi - lo)) * (H - 8)]; });
-    const d = xy.map(function (p, i) { return (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); }).join(" ");
-    const base = H - 4 - ((core.engine.state.startBalance - lo) / (hi - lo)) * (H - 8);
-    svg.innerHTML = '<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2de2ff" stop-opacity=".28"/><stop offset="1" stop-color="#2de2ff" stop-opacity="0"/></linearGradient></defs>' +
-      '<line x1="0" x2="' + W + '" y1="' + base.toFixed(1) + '" y2="' + base.toFixed(1) + '" stroke="#333" stroke-dasharray="3 4" stroke-width="1"/>' +
-      '<path d="' + d + " L" + W + " " + H + " L0 " + H + ' Z" fill="url(#g)"/>' +
-      '<path d="' + d + '" fill="none" stroke="#2de2ff" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>';
+    cs.forEach(function (c) { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); });
+    if (base != null) { lo = Math.min(lo, base); hi = Math.max(hi, base); }
+    const rng = hi - lo || Math.max(Math.abs(hi) * 0.002, 1e-12), pad = rng * 0.12; lo -= pad; hi += pad;
+    const y = function (v) { return (H - 4 - ((v - lo) / (hi - lo)) * (H - 8)).toFixed(1); };
+    const n = cs.length, step = W / n, bw = Math.max(1.5, Math.min(14, step * 0.62));
+    let g = base != null ? '<line x1="0" x2="' + W + '" y1="' + y(base) + '" y2="' + y(base) + '" stroke="#333" stroke-dasharray="3 4" stroke-width="1"/>' : "";
+    cs.forEach(function (c, i) {
+      const x = (i + 0.5) * step, up = c.c >= c.o, col = up ? "#39ff88" : "#ff4d5e";
+      const yo = Number(y(c.o)), yc = Number(y(c.c)), top = Math.min(yo, yc), hgt = Math.max(1, Math.abs(yo - yc));
+      g += '<line x1="' + x.toFixed(1) + '" x2="' + x.toFixed(1) + '" y1="' + y(c.h) + '" y2="' + y(c.l) + '" stroke="' + col + '" stroke-width="1.2" vector-effect="non-scaling-stroke"/><rect x="' + (x - bw / 2).toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + hgt.toFixed(1) + '" fill="' + col + '"/>';
+    });
+    return g;
+  }
+  function bucketLabel(ms) { return ms == null ? "" : ms >= 3600000 ? ms / 3600000 + "j" : ms / 60000 + "m"; }
+  function renderCurve() {
+    const e = eng(), svg = $("curve"), W = 360, H = 110;
+    $("chart-seg").innerHTML = chartSegInner();
+    const r = D3M.candles(e.state.curve);
+    if (!r.candles.length) { svg.innerHTML = '<text class="chart-empty" x="180" y="58" text-anchor="middle">NO TRADE · belum ada riwayat ekuitas untuk dibuat candle</text>'; return; }
+    svg.dataset.mode = chartMode();
+    svg.innerHTML = chartMode() === "line" ? lineSvg(e.state.curve.map(function (p) { return { t: p.t, v: p.e }; }), W, H, e.state.startBalance, "g") : candleSvg(r.candles, W, H, e.state.startBalance);
+    svg.dataset.candles = String(r.candles.length);
+  }
+  function chartMode() { return core.settings.chartMode === "line" ? "line" : "candle"; }
+  /* Toggle 'Candle | Garis' (pilihan disimpan di settings.chartMode, localStorage). */
+  function chartSegInner() { const m = chartMode(); return '<button type="button" role="tab" data-act="chart-mode" data-mode="candle" class="' + (m === "candle" ? "on" : "") + '" aria-selected="' + (m === "candle") + '">Candle</button><button type="button" role="tab" data-act="chart-mode" data-mode="line" class="' + (m === "line" ? "on" : "") + '" aria-selected="' + (m === "line") + '">Garis</button>'; }
+  function chartSeg() { return '<div class="seg chart-seg" role="tablist" aria-label="Jenis grafik">' + chartSegInner() + "</div>"; }
+  /* Garis/area cyan (gaya lama): titik = {t, v}; garis putus-putus = nilai awal. */
+  function lineSvg(pts, W, H, base, gid) {
+    if (pts.length < 2) pts = pts.length ? [pts[0], { t: pts[0].t + 1, v: pts[0].v }] : [];
+    let lo = Infinity, hi = -Infinity; pts.forEach(function (p) { lo = Math.min(lo, p.v); hi = Math.max(hi, p.v); }); if (base != null) { lo = Math.min(lo, base); hi = Math.max(hi, base); }
+    const pad = Math.max((hi - lo) * 0.15, Math.abs(hi) * 0.002, 1e-12); lo -= pad; hi += pad;
+    const t0 = pts[0].t, t1 = pts[pts.length - 1].t || t0 + 1, y = function (v) { return H - 4 - ((v - lo) / (hi - lo)) * (H - 8); };
+    const d = pts.map(function (p, i) { return (i ? "L" : "M") + (((p.t - t0) / Math.max(1, t1 - t0)) * W).toFixed(1) + " " + y(p.v).toFixed(1); }).join(" ");
+    return '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2de2ff" stop-opacity=".28"/><stop offset="1" stop-color="#2de2ff" stop-opacity="0"/></linearGradient></defs>' +
+      (base != null ? '<line x1="0" x2="' + W + '" y1="' + y(base).toFixed(1) + '" y2="' + y(base).toFixed(1) + '" stroke="#333" stroke-dasharray="3 4" stroke-width="1"/>' : "") +
+      '<path d="' + d + " L" + W + " " + H + " L0 " + H + ' Z" fill="url(#' + gid + ')"/><path d="' + d + '" fill="none" stroke="#2de2ff" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>';
   }
   function renderRun() {
     const b = $("run-btn");
     b.disabled = !core.ready;
-    const started = core.cycleN > 0 || core.engine.state.curve.length > 1 || core.tokens.size > 0;
-    b.textContent = core.running ? "Pause" : started ? "Resume" : "Start";
-    b.className = "run" + (core.running ? " pause" : "");
-    const sp = $("core-spin"); sp.className = "spin" + (core.busy ? " on" : core.running ? "" : " paused");
+    const started = core.cycleN > 0 || core.tokens.size > 0 || core.books().some(function (k) { return eng(k).state.curve.length > 1; });
+    b.textContent = core.running ? "Jeda Simulasi" : started ? "Lanjutkan Simulasi" : "Mulai Simulasi";
+    b.className = "run big" + (core.running ? " pause" : "");
+    $("core-spin").className = "core-ico" + (core.busy ? " on" : core.running ? "" : " paused");
   }
   function renderMeta() {
     let m;
     if (!core.ready) m = "Menyiapkan agen…";
     else if (core.busy) m = "Siklus #" + core.cycleN + " berjalan · antrean " + core.queue.length;
-    else if (core.running && core.nextCycleAt) m = "Siklus #" + core.cycleN + " selesai · berikutnya " + Math.max(0, Math.round((core.nextCycleAt - Date.now()) / 1000)) + " dtk · antrean " + core.queue.length;
-    else if (core.cycleN) m = "Dijeda · " + core.cycleN + " siklus";
-    else m = "Belum dimulai. Tekan Start.";
+    else if (core.running && core.nextCycleAt) { const lim = core.settings.cycleSec, over = core.lastCycleMs > lim * 1000, left = Math.max(0, Math.round((core.nextCycleAt - Date.now()) / 1000)); m = "Siklus #" + core.cycleN + " selesai dalam " + Math.round((core.lastCycleMs || 0) / 1000) + " dtk (target " + lim + " dtk" + (over ? ", MELEBIHI → berikutnya langsung" : "") + ") · berikutnya " + (over && left === 0 ? "sekarang" : left + " dtk") + " · antrean " + core.queue.length + " · " + core.settings.perCycle + " token/siklus"; }
+    else if (core.cycleN) m = "Dijeda · " + core.cycleN + " siklus (pemantauan keluar posisi ikut berhenti saat dijeda)";
+    else m = "Belum dimulai. Tekan Mulai Simulasi.";
     $("core-meta").textContent = m;
   }
   function renderSteps() {
     const order = ["scout", "market", "smartmoney", "risk", "debate", "report"];
     const ic = { done: "✓", run: "", fail: "✕", veto: "!", warn: "!", wait: "" };
     $("steps").innerHTML = order.map(function (a) {
-      const s = core.steps.find(function (x) { return x.agent === a; });
-      const st = s ? s.state : "wait";
-      return '<li class="st-' + st + '"><span class="ic">' + ic[st] + '</span><div><div class="an">' + esc(META.AGENTS[a].title) + (st === "veto" ? " · VETO" : "") + '</div><div class="tx">' + esc(s ? s.text : (core.running ? "menunggu giliran" : META.AGENTS[a].role)) + "</div></div></li>";
+      const s = core.steps.find(function (x) { return x.agent === a; }), am = core.agentMeta[a] || {};
+      let st = s ? s.state : "wait", tx = s ? s.text : (core.running ? "menunggu giliran" : META.AGENTS[a].role);
+      if (a === "risk" && core.ready && !core.risk.ready) { st = "fail"; tx = "TIDAK TERSEDIA: " + core.risk.error + " (percobaan " + core.risk.attempts + "). Entri/keluar dijeda; mencoba lagi otomatis."; }
+      else if ((am.state === "TIDAK TERSEDIA" || am.state === "GAGAL") && st !== "run") { st = "fail"; tx = am.state + ": " + (am.lastError || "?"); }
+      return '<li class="ag st-' + st + '"><span class="av">' + AICON[a] + '</span><div class="mid"><div class="an">' + esc(META.AGENTS[a].title) + (st === "veto" ? " · VETO" : "") + '</div><div class="tx">' + esc(tx) + '</div></div><span class="sc" aria-hidden="true">' + ic[st] + "</span></li>";
     }).join("");
+  }
+  function cmpLine(x) {
+    const m = x.m, n = m.trades;
+    return '<span class="k"><b class="b-' + x.id + '">' + esc(bookName(x.id)) + "</b></span>" +
+      '<span class="v">' + n + (m.sampleOk ? "" : "/" + m.minSample) + '</span><span class="v ' + (n ? cls(m.netUsd) : "flat") + '">' + (n ? pct(m.netPct, 2) : "—") + '</span><span class="v">' + (m.winRate == null ? "—" : m.winRate.toFixed(0) + "%") + "</span>";
+  }
+  function renderCmpMini() {
+    if (!core.ready) return;
+    const c = core.compare();
+    $("cmp-mini").innerHTML = '<div class="cmp"><span class="h">Profil</span><span class="h r">Trade</span><span class="h r">PnL</span><span class="h r">Win</span>' + c.list.map(cmpLine).join("") + '</div><p class="cmp-note">' + esc(c.leader.text) + " Trade selesai dihitung dari ledger; posisi terbuka belum dihitung. Metrik dengan sampel &lt; " + D3M.MIN_SAMPLE + " = HYPOTHESIS.</p>";
+  }
+  function doneRow(d) {
+    return '<li><button class="row-btn ico-row" type="button" data-act="token" data-mint="' + esc(d.mint) + '">' + ico(d.mint, d.symbol) + '<span class="mm"><span class="sym">' + esc(d.symbol || "?") + "</span>" + catChip(d.category) + chip(d.status) + '</span><span class="rt">' + (d.score == null ? "skor UNKNOWN" : "skor " + d.score) + " · " + hhmmss(d.at) + '</span><span class="why">' + esc(d.why || "") + "</span></button></li>";
   }
   function renderDone() {
     const el = $("done");
-    if (!core.done.length) {
-      const fromTokens = Array.from(core.tokens.values()).filter(function (t) { return t.score; }).sort(function (a, b) { return (b.statusAt || 0) - (a.statusAt || 0); }).slice(0, 6)
-        .map(function (t) { return { mint: t.mint, symbol: t.symbol, status: t.status, score: t.score.total, why: t.why, at: t.statusAt }; });
-      if (!fromTokens.length) { el.innerHTML = '<li class="empty">Belum ada token yang selesai dianalisis.</li>'; return; }
-      el.innerHTML = fromTokens.map(doneRow).join(""); return;
-    }
-    el.innerHTML = core.done.slice(0, 6).map(function (d) { const t = core.tokens.get(d.mint); return doneRow(Object.assign({}, d, t ? { status: t.status, why: t.why } : {})); }).join("");
+    const rows = core.done.slice(0, 6).map(function (d) { const t = core.tokens.get(d.mint); return Object.assign({}, d, t ? { status: t.status, why: t.why, category: t.category } : {}); });
+    el.innerHTML = rows.length ? rows.map(doneRow).join("") : '<li class="empty">Belum ada token yang selesai dianalisis.</li>';
   }
-  function doneRow(d) {
-    return '<li><button class="row-btn" type="button" data-act="token" data-mint="' + esc(d.mint) + '"><span><span class="sym">' + esc(d.symbol || "?") + "</span>" + chip(d.status) + '</span><span class="rt">' + (d.score == null ? "skor UNKNOWN" : "skor " + d.score) + " · " + hhmm(d.at) + '</span><span class="why">' + esc(d.why || "") + "</span></button></li>";
+  /* ---------- Baris gaya Phantom: logo | simbol + harga | PnL $ & % (MC sekunder) ---------- */
+  function mcOf(mint) { const t = core.tokens.get(mint); const m = t && t.market; return m ? (m.marketCap != null ? m.marketCap : m.fdv) : null; }
+  function nameOf(mint, fb) { const t = core.tokens.get(mint); return (t && t.name) || fb || ""; }
+  function qtyFmt(q) { if (q == null || !isFinite(q)) return "UNKNOWN"; const a = Math.abs(q); return a >= 1e9 ? (q / 1e9).toFixed(2) + "B" : a >= 1e6 ? (q / 1e6).toFixed(2) + "M" : a >= 1e3 ? (q / 1e3).toFixed(1) + "K" : q.toFixed(a >= 100 ? 0 : 2); }
+  function liveChip(p) {
+    const age = p.markAt ? Date.now() - p.markAt : null;
+    if (age == null) return '<span class="chip l-UNKNOWN">DATA UNAVAILABLE</span>';
+    return age < 180000 ? '<span class="chip s-hold" title="' + esc(p.markSource || "") + '">LIVE ' + esc((p.markSource || "").replace(/ \(.*$/, "")) + "</span>" : '<span class="chip s-watch">MARK STALE ' + hhmmss(p.markAt) + "</span>";
+  }
+  function posStatus(p, b) {
+    const en = eng(b).params, chips = [];
+    const tr = p.peakPrice && p.midAtEntry && (p.peakPrice / p.midAtEntry - 1) >= en.trailStart;
+    if (p.tiersDone && p.tiersDone.length) chips.push("TP" + p.tiersDone.length);
+    if (tr) chips.push("TRAIL");
+    if (!chips.length) chips.push("OPEN");
+    return chips.map(function (c) { return '<span class="chip st-' + c.slice(0, 2) + '">' + c + "</span>"; }).join("");
+  }
+  function openRow(p, b, withClose) {
+    const v = p.qty * p.lastPrice, pl = v + (p.realizedProceeds || 0) - p.costUsd, cost = p.costUsd, pp = cost ? pl / cost * 100 : null;
+    return '<li class="pr"><button class="row-btn pr-b" type="button" data-act="token" data-mint="' + esc(p.mint) + '">' + ico(p.mint, p.symbol, true) +
+      '<span class="mid"><span class="sym">' + esc(p.symbol) + '<span class="tag b-' + b + '">' + esc(bookName(b)) + "</span>" + (p.manual && b !== "manual" ? '<span class="tag b-manual">MANUAL</span>' : "") + "</span>" + (nameOf(p.mint, p.name) ? '<span class="sub2 nm">' + esc(nameOf(p.mint, p.name)) + "</span>" : "") +
+      '<span class="sub2">' + price(p.fillPrice) + " → " + price(p.lastPrice) + '</span><span class="sub2">' + usd(p.costUsd) + " · " + qtyFmt(p.qty) + " token · MC " + big(mcOf(p.mint)) + '</span><span class="sub2">masuk ' + hhmmss(p.openedAt) + '</span><span class="chips">' + posStatus(p, b) + liveChip(p) + "</span></span>" +
+      '<span class="rr"><b class="' + cls(pl) + '">' + sgn(pl) + '</b><span class="' + cls(pl) + '">' + pct(pp, 1) + '</span><span class="lbl2">belum realisasi' + (p.realizedProceeds ? " + parsial" : "") + "</span></span></button>" +
+      (withClose ? '<button class="btn sm" type="button" data-act="close-pos" data-mint="' + esc(p.mint) + '" data-book="' + b + '">Tutup (simulasi)</button>' : "") + ext(p.mint, true) + "</li>";
+  }
+  function closedRow(t, b) {
+    const mult = t.costUsd > 0 ? t.proceedsUsd / t.costUsd : null, qty = t.entryFill > 0 ? t.costUsd / t.entryFill : null;
+    return '<li class="pr"><div class="row-btn pr-b">' + ico(t.mint, t.symbol, true) +
+      '<span class="mid"><span class="sym">' + esc(t.symbol) + '<span class="tag b-' + b + '">' + esc(bookName(b)) + "</span>" + (t.rugged ? '<span class="tag b-rug">RUGGED</span>' : "") + (t.manual ? '<span class="tag b-manual">MANUAL</span>' : "") + "</span>" + (nameOf(t.mint, t.name) ? '<span class="sub2 nm">' + esc(nameOf(t.mint, t.name)) + "</span>" : "") +
+      '<span class="sub2">' + price(t.entryFill) + " → " + price(t.exitMid) + '</span><span class="sub2">' + usd(t.costUsd) + " · ≈" + qtyFmt(qty) + " token · MC " + big(mcOf(t.mint)) + '</span><span class="sub2">' + hhmmss(t.openedAt) + " → " + hhmmss(t.closedAt) + '</span><span class="chips"><span class="chip st-CL">CLOSED</span><span class="chip">' + esc(t.reason) + "</span>" + (t.partials && t.partials.length ? '<span class="chip st-TP">TP×' + t.partials.length + "</span>" : "") + "</span></span>" +
+      '<span class="rr"><b class="' + cls(t.pnlUsd) + '">' + sgn(t.pnlUsd) + '</b><span class="' + cls(t.pnlUsd) + '">' + (mult == null ? "" : mult.toFixed(2) + "x · ") + pct(t.pnlPct, 1) + '</span><span class="lbl2">terealisasi</span></span></div></li>';
+  }
+  function allClosed(books, n) {
+    const out = []; books.forEach(function (b) { eng(b).state.closed.forEach(function (t) { out.push({ t: t, b: b }); }); });
+    out.sort(function (a, c) { return c.t.closedAt - a.t.closedAt; }); return out.slice(0, n || 100);
+  }
+  function renderTrades() {
+    const rows = allClosed(core.books(), 6), el = $("trades");
+    let open = 0; core.books().forEach(function (b) { open += Object.keys(eng(b).state.positions).length; });
+    el.innerHTML = rows.length ? rows.map(function (r) { return closedRow(r.t, r.b); }).join("") : '<li class="empty">' + (open ? "BELUM ADA TRADE SELESAI (" + open + " posisi terbuka)." : "NO TRADE: belum ada entri.") + "</li>";
   }
   function renderTape() {
     const items = [];
@@ -145,16 +347,135 @@
     $("pdot").className = "pdot " + (!s.seen ? "" : s.g === s.total ? "g" : s.g ? "a" : "r");
   }
 
+  /* ---------- Independensi A1-A8 / Replay / Sumber Data ---------- */
+  function ist(s) { return '<span class="chip ist-' + esc(s) + '">' + esc(s) + "</span>"; }
+  function indSummary() {
+    const ind = core.independence();
+    return '<p class="note">Status keseluruhan: ' + ist(ind.overall) + (ind.at ? " · tes terakhir " + hhmmss(ind.at) : " · self-test belum berjalan") + " · diturunkan hanya dari hasil tes, tidak pernah diisi manual.</p><ul class=\"list\">" + ind.items.map(function (x) { return "<li><b>" + x.id + "</b> " + esc(x.name) + " " + ist(x.status) + "</li>"; }).join("") + "</ul>";
+  }
+  function fmtMs(x) { return x == null ? "—" : x < 1 ? x.toFixed(3) : x < 100 ? x.toFixed(2) : x.toFixed(0); }
+  function latRows(map, only) {
+    const k = Object.keys(map || {}).filter(function (n) { return !only || only.test(n); });
+    if (!k.length) return '<p class="note">Belum ada sampel. Angka hanya muncul setelah diukur.</p>';
+    return '<div class="tbl"><div class="tr th"><span>metrik</span><span>n</span><span>P50</span><span>P95</span><span>P99</span></div>' + k.map(function (n) { const v = map[n]; return '<div class="tr"><span>' + esc(n) + "</span><span>" + v.n + "</span><span>" + fmtMs(v.p50) + "</span><span>" + fmtMs(v.p95) + "</span><span>" + fmtMs(v.p99) + "</span></div>"; }).join("") + '</div><p class="note">ms, nearest-rank. n kecil (< 20) = belum representatif.</p>';
+  }
+  function renderIndependence() {
+    const ind = core.independence(), r = core.indep || {}, h = core.halt;
+    let o = '<div class="sec"><h3>STATUS ' + ist(ind.overall) + '</h3><p class="note">Di iPhone A1 dan A2 maksimal PARTIAL: agen = Web Worker (bukan proses OS) dan data = IndexedDB (bukan Postgres) — butuh backend Mac (ditunda). Status lain naik ke PASS hanya jika semua tesnya lulus dan ada bukti live.</p>' +
+      '<dl class="kv"><dt>Tes terakhir</dt><dd>' + (ind.at ? new Date(ind.at).toLocaleString("id-ID") + " (" + esc(ind.trigger || "?") + ", " + (ind.durationMs != null ? ind.durationMs.toFixed(0) + " ms di worker" : "") + ")" : "belum pernah") + "</dd><dt>Versi implementasi</dt><dd>d3i-" + esc(D3I.VERSION) + "</dd></dl>" + (ind.error ? '<p class="err">' + esc(ind.error) + "</p>" : "") +
+      '<div class="btns"><button class="btn" type="button" data-act="indep-run"' + (ind.busy ? " disabled" : "") + ">" + (ind.busy ? "Menjalankan…" : "Jalankan self-test sekarang") + '</button></div><p class="note">Berjalan di worker sekali saat startup dan sesuai permintaan, tidak tiap siklus.</p></div>';
+    o += '<div class="sec"><h3>KENDALI DARURAT ' + (h ? '<span class="chip ist-FAIL">' + esc(h.mode) + "</span>" : '<span class="chip ist-PASS">NORMAL</span>') + "</h3>" + (h ? '<p class="err">' + esc(h.reason) + "</p>" : "") +
+      '<div class="btns"><button class="btn' + (h ? "" : " danger") + '" type="button" data-act="halt-toggle">' + (h ? "Lanjutkan trading (setujui konfigurasi + tes ulang)" : "PAUSE DARURAT") + '</button></div><p class="note">Pause/kegagalan validasi kritis menghentikan analisis dan BUY baru. Posisi terbuka tetap dipantau dan tidak dijual paksa.</p><ul class="list">' +
+      Object.keys(META.AGENTS).map(function (a) { const off = !!core.stopped[a]; return '<li><b>' + esc(META.AGENTS[a].title) + "</b> " + (off ? '<span class="chip ist-FAIL">DIHENTIKAN</span>' : '<span class="chip ist-PASS">AKTIF</span>') + ' <button class="btn sm" type="button" data-act="agent-stop" data-agent="' + a + '">' + (off ? "Jalankan" : "Stop") + '</button> <button class="btn sm" type="button" data-act="key-rotate" data-agent="' + a + '">Rotasi kunci</button> <button class="btn sm" type="button" data-act="key-revoke" data-agent="' + a + '">Cabut kunci</button></li>'; }).join("") + "</ul></div>";
+    ind.items.forEach(function (x) {
+      o += '<div class="sec"><h3>' + x.id + " · " + esc(x.name) + " " + ist(x.status) + '</h3><dl class="kv"><dt>Lulus / gagal / lewati</dt><dd>' + x.passed + " / " + x.failed + " / " + x.skipped + "</dd><dt>Tes terakhir</dt><dd>" + (x.at ? hhmmss(x.at) : "—") + "</dd><dt>Versi</dt><dd>" + esc(x.version) + "</dd></dl>" + (x.reason ? '<p class="note">' + (x.status === "FAIL" ? "Alasan gagal: " : "Catatan: ") + esc(x.reason) + "</p>" : "") +
+        (x.tests && x.tests.length ? '<details><summary>Bukti / tes (' + x.tests.length + ")</summary><ul class=\"list\">" + x.tests.map(function (y) { return "<li>" + (y.status === "pass" ? "✓" : y.status === "fail" ? "✕" : "–") + " " + esc(y.name) + (y.detail ? '<div class="sub2">' + esc(y.detail) + "</div>" : "") + "</li>"; }).join("") + "</ul></details>" : "") + "</div>";
+    });
+    const s = core.session, cfg = core.cfgHistory || [];
+    o += '<div class="sec"><h3>A7 · KONFIGURASI & SESI</h3><dl class="kv"><dt>Sidik jari SHA-256</dt><dd class="num">' + esc((core.curCfgHash || "").slice(0, 32)) + "…</dd><dt>Sesi</dt><dd>" + (s ? esc(s.snap.sid.slice(-8)) + " · " + (s.valid ? '<span class="chip ist-PASS">VALID</span>' : '<span class="chip ist-FAIL">INVALID</span>') + " · " + esc(s.approvedBy) : "—") + "</dd><dt>Versi disetujui</dt><dd>" + cfg.length + "</dd></dl>" + (s && !s.valid ? '<p class="err">' + esc(s.invalidReason) + "</p>" : "") +
+      '<ul class="list">' + cfg.slice(-5).reverse().map(function (c) { return "<li>v" + c.ver + " · " + esc(c.hash.slice(0, 12)) + "… · " + hhmmss(c.at) + " · " + esc(c.approvedBy) + "</li>"; }).join("") + '</ul><div class="btns"><button class="btn" type="button" data-act="cfg-approve">Setujui konfigurasi saat ini</button></div></div>';
+    o += '<div class="sec"><h3>A6 · RANTAI AUDIT LIVE</h3>' + (r.chain ? '<p class="note">' + (r.chain.ok ? "Terverifikasi: " : "RANTAI PUTUS: ") + r.chain.checked + " event, " + r.chain.agents + " agen" + (r.chain.ok ? "." : ". " + esc((r.chain.breaks[0] || {}).why || "")) + "</p>" : '<p class="note">Belum ada event terverifikasi.</p>') + '<p class="note">Batas jujur: tanda tangan + rantai hash mendeteksi perubahan, penghapusan, dan pemotongan riwayat. Koordinator yang seluruhnya disusupi dan menulis ulang SEMUA store dengan kunci baru tidak bisa dicegah di browser (butuh jangkar eksternal/backend).</p></div>';
+    o += '<div class="sec"><h3>LATENSI (diukur, ms)</h3><p class="note">Self-test di worker (kripto & protokol):</p>' + latRows(r.latency, null) + '<p class="note">Live di aplikasi (RTT agen, siklus, provider):</p>' + latRows(core.lat.all(), null) + "</div>";
+    return o;
+  }
+  function renderReplay() {
+    const r = (core.indep || {}).replay;
+    let o = '<div class="sec"><h3>REPLAY COUNTERFACTUAL (A8) · TERPISAH dari hasil live</h3><p class="note">Memutar ulang input TEREKAM tiap keputusan (skor → kategori → filter 5 profil) secara deterministik, tanpa look-ahead (input bertimestamp setelah keputusan ditolak, Date.now dikunci ke waktu keputusan) dan tanpa jaringan. Hasil di bawah adalah SIMULASI ULANG, bukan trade.</p></div>';
+    if (!r || !r.n) return o + '<p class="empty">Belum ada keputusan terekam atau self-test belum dijalankan. Jalankan simulasi lalu self-test.</p><div class="btns"><button class="btn" type="button" data-act="indep-run">Jalankan self-test</button></div>';
+    o += '<div class="sec"><dl class="kv"><dt>Keputusan terekam direplay</dt><dd>' + r.n + "</dd><dt>Pelanggaran look-ahead</dt><dd>" + r.lookahead + "</dd><dt>Latensi replay per keputusan</dt><dd>" + (function () { const l = (core.indep.latency || {}).replay_decision_live; return l ? "P50 " + fmtMs(l.p50) + " · P95 " + fmtMs(l.p95) + " · P99 " + fmtMs(l.p99) + " ms (n " + l.n + ")" : "—"; })() + "</dd></dl></div>";
+    o += '<div class="sec"><h3>DIVERGENSI & HASIL PER SKENARIO</h3>' + r.variants.map(function (v) {
+      return '<div class="bookbox"><h4>' + esc(v.name) + "</h4><dl class=\"kv\"><dt>Entri di replay</dt><dd>" + v.wouldOpen + "</dd><dt>Entri live (dibuka)</dt><dd>" + v.liveOpened + "</dd>" + (v.key === "same" ? "<dt>Divergensi vs keputusan live</dt><dd>" + v.divergent + "</dd>" : "") +
+        "<dt>Hasil live (PNL% posisi nyata)</dt><dd>" + (v.liveOutcomePct == null ? "—" : pct(v.liveOutcomePct, 1) + " (n " + v.liveN + ")") + "</dd><dt>Hasil counterfactual</dt><dd>" + (v.estOutcomePct == null ? "—" : pct(v.estOutcomePct, 1) + " (n " + v.estN + ") " + lab("ESTIMATE")) + "</dd></dl></div>";
+    }).join("") + '<p class="note">Hasil counterfactual = harga sekarang vs harga saat keputusan − biaya pulang-pergi ±3% (ESTIMATE; tanpa jalur keluar nyata). Bukan bukti profit.</p></div>';
+    return o;
+  }
+  function renderSources() {
+    const pf = core.pump && core.pump.status(), ds = core.dataState();
+    let o = '<div class="sec"><h3>SUMBER DATA ' + '<span class="dchip ' + (ds.state === "LIVE DATA" ? "live" : "none") + '">' + esc(ds.state) + '</span></h3><p class="note">' + esc(ds.why) + "</p>" + provRows() + "</div>";
+    o += '<div class="sec"><h3>pump.fun via PumpPortal ' + (pf && pf.state === "LIVE" ? '<span class="chip s-hold">LIVE</span>' : '<span class="chip l-UNKNOWN">' + esc(pf ? pf.state === "DIJEDA" || pf.state === "MENUNGGU" ? pf.state : "TIDAK TERSEDIA" : "TIDAK TERSEDIA") + "</span>") + "</h3>" + (pf ? '<dl class="kv"><dt>Koneksi</dt><dd>' + esc(pf.state) + (pf.error ? " · " + esc(pf.error) : "") + "</dd><dt>Token baru / graduasi</dt><dd>" + pf.counts.create + " / " + pf.counts.migrate + "</dd><dt>Reconnect</dt><dd>" + pf.counts.reconnects + " (auto, backoff)</dd><dt>Terakhir menerima</dt><dd>" + (pf.lastMsgAt ? hhmmss(pf.lastMsgAt) : "—") + "</dd><dt>Antre / siap</dt><dd>" + pf.buffered + " / " + pf.ready + '</dd></dl><p class="note">WebSocket data gratis PumpPortal (subscribeNewToken, subscribeMigration) memasok Scout. Aliran per-trade butuh API key, jadi tidak dipakai.</p>' : '<p class="note">Umpan belum dimulai.</p>') + "</div>";
+    o += '<div class="sec"><h3>GMGN <span class="chip l-UNKNOWN">TIDAK TERSEDIA</span></h3><p class="note"><b>GMGN: tidak tersedia dari browser.</b> Diuji dari box pada 8 Des 2026 (WITA): endpoint publik gmgn.ai (rank/quotation, token_info) membalas HTTP 403 (halaman Cloudflare) tanpa header CORS, jadi tidak bisa dipanggil dari situs statis tanpa kunci atau proxy. Tidak memakai proxy/scraping. Hasil ini hasil uji, bukan status live. Tombol "Buka di GMGN" tetap membuka situs GMGN di tab baru.</p></div>';
+    o += '<div class="sec"><h3>X (Twitter)</h3><p class="note">TIDAK ADA: butuh API key yang tidak bisa disimpan di situs statis publik.</p></div>';
+    return o;
+  }
+  /* ---------- Beli manual & keranjang (PAPER) ---------- */
+  let mbState = { mint: "", amt: "", unit: "usd", busy: false, html: "" };
+  let basket = null;   // { mints, pct, pre: {mint: result}, busy, results }
+  function reasonList(rs) { return '<ul class="list">' + (rs || []).map(function (r) { return "<li>" + esc(r) + "</li>"; }).join("") + "</ul>"; }
+  function preRow(m, r) {
+    if (!r) return '<li class="pr"><span class="mid"><span class="sym num">' + esc(m.slice(0, 6) + "…" + m.slice(-4)) + '</span><span class="sub2">pra-cek berjalan…</span></span></li>';
+    return '<li class="pr"><span class="mid"><span class="sym">' + esc(r.symbol && r.symbol !== "?" ? r.symbol : m.slice(0, 6) + "…") + " " + (r.ok ? '<span class="chip ist-PASS">LOLOS PRA-CEK</span>' : '<span class="chip ist-FAIL">DITOLAK</span>') + '</span><span class="sub2 num">' + esc(m) + '</span><span class="sub2">harga ' + (r.priceUsd != null ? price(r.priceUsd) : "UNKNOWN") + " · likuiditas " + (r.liquidityUsd != null ? big(r.liquidityUsd) : "UNKNOWN") + " · umur " + (r.ageMin != null ? Math.round(r.ageMin) + " mnt" : "UNKNOWN") + (r.category ? " · " + esc(r.category) : "") + (r.sell ? " · rute jual Jupiter " + (r.sell.ok ? "ADA" + (r.sell.impactPct != null ? " (dampak " + r.sell.impactPct.toFixed(2) + "%)" : "") : "TIDAK") : "") + "</span>" + (r.ok ? "" : reasonList(r.reasons)) + "</span></li>";
+  }
+  function renderBuy(arg) {
+    if (arg && arg !== mbState.mint) mbState = { mint: arg, amt: mbState.amt, unit: mbState.unit, busy: false, html: "" };
+    const e = eng("manual"), cash = e ? e.cash() : 0;
+    return '<p class="note">PAPER saja: tidak ada wallet, tidak ada transaksi nyata. Tetap lewat Risk Guard (tiket bertanda tangan sekali pakai), model biaya/slippage, latensi ' + core.settings.latencySec + " dtk dan peluang gagal-tx " + Math.round((core.settings.failProb || 0) * 100) + "%. Posisi ditandai MANUAL; keluar otomatis (TP/trailing/RUGGED) berlaku; ada tombol tutup manual di Posisi.</p>" +
+      '<dl class="kv"><dt>Kas buku Manual</dt><dd>' + usd(cash) + "</dd></dl>" +
+      '<div class="field"><label for="mb-mint">CA / mint token</label><input id="mb-mint" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" value="' + esc(mbState.mint) + '" placeholder="tempel alamat token"></div>' +
+      '<div class="field"><label for="mb-amt">Jumlah</label><input id="mb-amt" type="number" min="1" step="1" value="' + esc(mbState.amt) + '" placeholder="mis. 50"></div>' +
+      '<div class="seg" role="tablist"><button type="button" data-act="mb-unit" data-u="usd" class="' + (mbState.unit === "usd" ? "on" : "") + '">$ USD</button><button type="button" data-act="mb-unit" data-u="pct" class="' + (mbState.unit === "pct" ? "on" : "") + '">% dari kas</button></div>' +
+      '<div class="btns"><button class="btn" type="button" data-act="mb-check"' + (mbState.busy ? " disabled" : "") + '>Pra-cek Risk Guard</button><button class="btn primary" type="button" data-act="mb-buy"' + (mbState.busy ? " disabled" : "") + ">" + (mbState.busy ? "Memproses…" : "Beli (PAPER)") + '</button></div><div id="mb-out">' + mbState.html + "</div>";
+  }
+  function renderBasket() {
+    if (!basket) return '<p class="empty">Tidak ada keranjang. Buka tautan dengan ?basket=&lt;mint1&gt;,&lt;mint2&gt;&amp;pct=20.</p>';
+    const e = eng("manual"), cash = e ? e.cash() : 0, each = cash * basket.pct / 100;
+    let h = '<p class="note">Keranjang dari tautan. TIDAK ADA pembelian otomatis: pembelian hanya terjadi setelah Anda mengetuk "Beli semua (PAPER)". Tiap token tetap lewat Risk Guard + tiket bertanda tangan + biaya/latensi yang sama; yang ditolak menampilkan aturan persisnya.</p><dl class="kv"><dt>Per token</dt><dd>' + basket.pct + "% kas Manual ≈ " + usd(each) + " (dari " + usd(cash) + ")</dd><dt>Token</dt><dd>" + basket.mints.length + "</dd></dl>";
+    h += '<ul class="list">' + basket.mints.map(function (m) { return preRow(m, basket.pre[m]); }).join("") + "</ul>";
+    if (basket.results) h += '<div class="sec"><h3>HASIL</h3><ul class="list">' + basket.results.results.map(function (r) { return "<li><b>" + esc(r.symbol || r.mint.slice(0, 6)) + "</b> " + (r.ok ? '<span class="chip ist-PASS">TERISI</span> ' + usd(r.position.costUsd) + " @ " + price(r.position.fillPrice) : '<span class="chip ist-FAIL">TIDAK</span>' + reasonList(r.reasons)) + "</li>"; }).join("") + "</ul></div>";
+    h += '<div class="btns"><button class="btn" type="button" data-act="basket-check"' + (basket.busy ? " disabled" : "") + '>Cek ulang</button><button class="btn primary" type="button" data-act="basket-buy"' + (basket.busy || basket.results ? " disabled" : "") + ">" + (basket.busy ? "Memproses… (latensi " + core.settings.latencySec + " dtk)" : basket.results ? "Selesai" : "Beli semua (PAPER)") + "</button></div>";
+    return h;
+  }
+  function cashEach() { const e = eng("manual"); return e ? e.cash() * basket.pct / 100 : 0; }
+  async function basketCheck() {
+    if (!basket || basket.busy) return; basket.busy = true; basket.pre = {}; if (!$("sheet-root").hidden) drawSheet();
+    for (const m of basket.mints) { basket.pre[m] = await core.manualPrecheck(m, cashEach()); if (!$("sheet-root").hidden) drawSheet(); }
+    basket.busy = false; if (!$("sheet-root").hidden) drawSheet();
+  }
+  function parseBasket() {
+    try {
+      const u = new URLSearchParams(location.search), b = u.get("basket"); if (!b) return null;
+      const mints = Array.from(new Set(b.split(",").map(function (x) { return x.trim(); }).filter(Boolean))).slice(0, 10);
+      const pct = Math.max(1, Math.min(100, Number(u.get("pct")) || 10));
+      return { mints: mints.filter(function (m) { return D3U.isMint(m); }), bad: mints.filter(function (m) { return !D3U.isMint(m); }), pct: pct, pre: {}, busy: false, results: null };
+    } catch (e) { return null; }
+  }
+  let rvHtml = "";   // hasil tampilan dompet disimpan agar tidak hilang saat sheet digambar ulang
+  function rvSet(h) { rvHtml = h; const o = $("rv-out"); if (o) o.innerHTML = h; }
+  async function walletLoad(addr) {
+    rvSet('<p class="note">Memuat dari RPC publik…</p>');
+    const v = await D3RV.view(addr);
+    if (!v.ok) { rvSet('<p class="err">' + esc(v.error) + "</p>"); return; }
+    let px = {};
+    try { const q = await core.call("market", "quotes", { mints: v.tokens.map(function (t) { return t.mint; }).slice(0, 30), withSol: true }); px = q.quotes || {}; if (q.sol) core.sol = q.sol; } catch (e) { /* harga tidak tersedia */ }
+    const solUsd = core.sol && core.sol.priceUsd;
+    let h = '<dl class="kv"><dt>Alamat</dt><dd class="num">' + esc(v.address) + "</dd><dt>SOL</dt><dd>" + (v.sol == null ? "UNKNOWN" : v.sol.toFixed(4) + (solUsd ? " ≈ " + usd(v.sol * solUsd) : "")) + "</dd><dt>Dibaca</dt><dd>" + hhmmss(v.fetchedAt) + " · " + esc(v.source) + "</dd></dl>";
+    const tokErr = v.errors.some(function (e) { return /akun token/.test(e); });
+    h += "<h4>Posisi token (" + (tokErr && !v.tokens.length ? "DATA TIDAK TERSEDIA" : v.tokens.length) + ")</h4>" + (tokErr && !v.tokens.length ? '<p class="err">Saldo token tidak bisa dibaca dari RPC publik saat ini (lihat alasan di bawah). Bukan berarti kosong.</p>' : v.tokens.length ? '<ul class="list">' + v.tokens.map(function (t) { const q = px[t.mint]; return '<li><span class="num">' + esc(q && q.symbol || t.mint.slice(0, 6) + "…") + "</span> " + t.amount.toLocaleString("en-US", { maximumFractionDigits: 4 }) + (q && q.priceUsd ? " ≈ " + usd(t.amount * q.priceUsd) + ' <span class="lbl2">DexScreener</span>' : ' <span class="lbl2">harga UNKNOWN</span>') + ext(t.mint, true) + "</li>"; }).join("") + "</ul>" : '<p class="note">Tidak ada token.</p>');
+    h += "<h4>Riwayat transaksi (20 terakhir)</h4>" + (!v.txs.length && v.errors.some(function (e) { return /riwayat/.test(e); }) ? '<p class="err">Riwayat transaksi tidak tersedia dari RPC publik saat ini (bukan berarti kosong).</p>' : v.txs.length ? '<ul class="list">' + v.txs.map(function (x) { return "<li>" + (x.time ? new Date(x.time).toLocaleString("id-ID") : "?") + " · " + (x.ok ? "OK" : "GAGAL") + ' · <a class="ext2" href="https://solscan.io/tx/' + encodeURIComponent(x.sig) + '" target="_blank" rel="noopener noreferrer">' + esc(x.sig.slice(0, 10)) + "… ↗</a></li>"; }).join("") + "</ul>" : '<p class="note">Belum ada transaksi.</p>');
+    if (v.errors.length) h += '<p class="note">Tidak tersedia: ' + esc(v.errors.join("; ")) + "</p>";
+    rvSet(h);
+  }
   /* ---------- Sheets ---------- */
   const SHEETS = {
     scanner: { title: "Scanner", render: renderScanner },
+    extreme: { title: "EXTREME MODE — kandidat", render: function () { return rankList("extreme"); } },
+    momentum: { title: "Top Momentum", render: function () { return rankList("momentum"); } },
+    consensus: { title: "AI Consensus (ESTIMATE)", render: renderConsensus },
     token: { title: "Detail token", render: renderToken },
     portfolio: { title: "Portofolio simulasi", render: renderPortfolio },
+    positions: { title: "Posisi terbuka", render: renderPositions },
+    history: { title: "Riwayat trade", render: renderHistory },
+    compare: { title: "Perbandingan strategi", render: renderCompare },
+    strategy: { title: "Profil strategi", render: renderStrategy },
     activity: { title: "Aktivitas & log", render: renderActivity },
     settings: { title: "Pengaturan", render: renderSettings },
     providers: { title: "Provider data", render: renderProviders },
     wallet: { title: "Wallet", render: renderWallet },
     help: { title: "Tentang mode ini", render: renderHelp },
+    independence: { title: "Independensi A1–A8", render: renderIndependence },
+    buy: { title: "Beli (PAPER) manual", render: renderBuy },
+    basket: { title: "Keranjang (PAPER)", render: renderBasket },
+    replay: { title: "Replay counterfactual (A8)", render: renderReplay },
+    sources: { title: "Sumber Data", render: renderSources },
   };
   function openSheet(name, arg, push) {
     if (!push) sheetStack = [];
@@ -173,21 +494,40 @@
     body.dataset.name = top.name + (top.arg || "");
     if (same) body.scrollTop = y; else body.scrollTop = 0;
   }
-  function closeSheet() { sheetStack = []; $("sheet-root").hidden = true; $("sheet-body").dataset.name = ""; }
+  function closeSheet() { sheetStack = []; $("sheet-root").hidden = true; $("sheet-body").dataset.name = ""; document.body.classList.remove("lock"); }
   function refreshSheet() { if (!$("sheet-root").hidden && !document.activeElement.matches("input")) drawSheet(); }
 
+  function tokRow(t, dup) {
+    const m = t.market || {};
+    return '<li><button class="row-btn ico-row" type="button" data-act="token" data-mint="' + esc(t.mint) + '">' + ico(t.mint, t.symbol) + '<span class="mm"><span class="sym">' + symLabel(t, dup) + "</span>" + catChip(t.category) + chip(t.status) + '</span><span class="rt">' + (t.score ? (t.score.total == null ? "UNKNOWN" : "skor " + t.score.total) : "—") + '</span><span class="why">' +
+      (t.analyzedAt ? hhmmss(t.analyzedAt) + " · " : "") + esc(m.dataStatus ? m.dataStatus + " · " : "") + esc(m.liquidityUsd != null ? "Lik " + big(m.liquidityUsd) + " · " : "") + esc(m.ageMin != null ? "umur " + ago(Date.now() - m.ageMin * 60000) + " · " : "") + esc(t.why || (t.sources || []).join(", ")) + "</span></button></li>";
+  }
   function renderScanner() {
-    const dc = core.decisions();
-    const fl = ["Semua"].concat(META.STATUSES.filter(function (s) { return dc[s]; }));
+    const cnt = {}; CATS.forEach(function (c) { cnt[c] = 0; }); let pump = 0;
+    core.tokens.forEach(function (t) { if (t.category) cnt[t.category] = (cnt[t.category] || 0) + 1; if ((t.sources || []).join("|").indexOf("pump.fun") >= 0) pump++; });
+    const fl = ["Semua"].concat(CATS.filter(function (c) { return cnt[c]; })).concat(pump ? ["pump.fun"] : []).concat(["Belum dianalisis"]);
     let toks = Array.from(core.tokens.values());
-    if (scanFilter !== "Semua") toks = toks.filter(function (t) { return t.status === scanFilter; });
-    toks.sort(function (a, b) { return (b.statusAt || b.firstSeen || 0) - (a.statusAt || a.firstSeen || 0); });
-    return '<div class="filters">' + fl.map(function (f) { return '<button type="button" data-act="filter" data-f="' + esc(f) + '" class="' + (f === scanFilter ? "on" : "") + '">' + esc(f) + " " + (f === "Semua" ? core.tokens.size : dc[f]) + "</button>"; }).join("") + "</div>" +
-      (toks.length ? '<ul class="list">' + toks.slice(0, 150).map(function (t) {
-        const m = t.market || {};
-        return '<li><button class="row-btn" type="button" data-act="token" data-mint="' + esc(t.mint) + '"><span><span class="sym">' + esc(t.symbol || "?") + "</span>" + chip(t.status) + '</span><span class="rt">' + (t.score ? (t.score.total == null ? "UNKNOWN" : "skor " + t.score.total) : "—") + '</span><span class="why">' + esc(m.liquidityUsd != null ? "Lik " + big(m.liquidityUsd) + " · " : "") + esc(m.ageMin != null ? "umur " + ago(Date.now() - m.ageMin * 60000) + " · " : "") + esc(t.why || (t.sources || []).join(", ")) + "</span></button></li>";
-      }).join("") + "</ul>" : '<p class="note">Belum ada token. Tekan Start untuk mulai scan.</p>') +
-      '<p class="note">Sumber: GeckoTerminal (new & trending pools), DexScreener (token profiles). Pump.fun: NOT CONNECTED.</p>';
+    if (scanCat === "pump.fun") toks = toks.filter(function (t) { return (t.sources || []).join("|").indexOf("pump.fun") >= 0; });
+    else if (scanCat === "Belum dianalisis") toks = toks.filter(function (t) { return !t.category; });
+    else if (scanCat !== "Semua") toks = toks.filter(function (t) { return t.category === scanCat; });
+    toks.sort(function (a, b) { return (b.analyzedAt || b.statusAt || b.firstSeen || 0) - (a.analyzedAt || a.statusAt || a.firstSeen || 0); });
+    const dup = dupSyms(), pf = core.pump && core.pump.status();
+    return '<div class="filters">' + fl.map(function (f) { const n = f === "Semua" ? core.tokens.size : f === "pump.fun" ? pump : f === "Belum dianalisis" ? core.tokens.size - Object.keys(cnt).reduce(function (a, k) { return a + cnt[k]; }, 0) : cnt[f]; return '<button type="button" data-act="filter" data-f="' + esc(f) + '" class="' + (f === scanCat ? "on" : "") + '">' + esc(f) + " " + n + "</button>"; }).join("") + "</div>" +
+      (toks.length ? '<ul class="list">' + toks.slice(0, 150).map(function (t) { return tokRow(t, dup); }).join("") + "</ul>" : '<p class="note">Belum ada token' + (scanCat === "Semua" ? ". Tekan Start untuk mulai scan." : " di filter ini.") + "</p>") +
+      '<p class="note">Sumber: GeckoTerminal (new &amp; trending pools), DexScreener (token profiles), ' + (pf ? esc(pf.label) + (pf.state !== "LIVE" && pf.error ? ": " + esc(pf.error) : "") : "pump.fun TIDAK TERSEDIA") + '. Kategori = klasifikasi risiko/peluang simulasi, BUKAN rekomendasi; potensi naik tinggi ≠ kualitas.</p>';
+  }
+  function rankList(kind) {
+    const arr = core.rank(kind, 30), dup = dupSyms();
+    return '<p class="note">' + (kind === "extreme" ? "<b>High risk — bukan prediksi 100x; mayoritas token seperti ini ke nol.</b> Kandidat EXTREME MODE (HYPOTHESIS): pump.fun baru/menjelang lulus atau pool segar, umur ≤ 120 mnt, kategori EXTREME/MOMENTUM. Token berkategori EXTREME OPPORTUNITY: volume 5 menit jauh di atas rata-rata 1 jam, rasio beli tinggi. Potensi besar = risiko besar. Risk Guard tetap memveto." : "Urut kenaikan harga 1 jam (data DexScreener/GeckoTerminal, ESTIMATE), tanpa AVOID.") + "</p>" +
+      (arr.length ? '<ul class="list">' + arr.map(function (t) { const m = t.market; return tokRow(t, dup).replace('<span class="rt">', '<span class="rt ' + cls(m.priceChange.h1) + '">' + pct(m.priceChange.h1, 0) + " · "); }).join("") + "</ul>" : '<p class="note">Belum ada token yang cocok. ' + (core.running ? "Scan berjalan." : "Tekan Start.") + "</p>");
+  }
+  function consBlock(c) {
+    return '<div class="cons"><div><b>' + esc(c.verdict) + "</b> " + lab("ESTIMATE") + '</div><ul class="list">' + c.votes.map(function (v) { return "<li><b>" + esc(v.agent) + '</b> <span class="chip v-' + esc(v.vote) + '">' + esc(v.vote) + '</span><div class="sub">' + esc(v.why) + "</div></li>"; }).join("") + '</ul><p class="note">' + esc(c.note) + (c.at ? " Dianalisis " + hhmmss(c.at) + "." : "") + "</p></div>";
+  }
+  function renderConsensus() {
+    const arr = Array.from(core.tokens.values()).filter(function (t) { return t.analyzedAt; }).sort(function (a, b) { return b.analyzedAt - a.analyzedAt; }).slice(0, 15);
+    return '<p class="note">Konsensus = agregasi aturan DETERMINISTIK atas laporan Market, Smart Money, Risk Guard, dan Debate. Ini bukan LLM, bukan prediksi, dan agen tanpa data abstain (UNKNOWN). Veto Risk Guard selalu menang.</p>' +
+      (arr.length ? arr.map(function (t) { return '<div class="sec"><button class="row-btn ico-row" type="button" data-act="token" data-mint="' + esc(t.mint) + '">' + ico(t.mint, t.symbol) + '<span class="mm"><span class="sym">' + esc(t.symbol) + "</span>" + catChip(t.category) + "</span></button>" + consBlock(core.consensus(t.mint)) + "</div>"; }).join("") : '<p class="note">Belum ada token yang dianalisis.</p>');
   }
   function dimRow(name, d, w) {
     const v = d.value;
@@ -197,8 +537,11 @@
     const t = core.tokens.get(mint);
     if (!t) return '<p class="note">Token tidak ditemukan.</p>';
     const m = t.market || {}, s = t.smart || {}, r = t.risk || {}, d = t.debate || {}, sc = t.score;
-    const held = core.engine.state.positions[mint];
-    let h = '<div class="sec"><div><span class="sym bigscore">' + esc(t.symbol || "?") + "</span> " + chip(t.status) + '</div><div class="sub">' + esc(t.name || "") + '</div><div class="mint">' + esc(mint) + '</div><p class="note">' + esc(STR.statuses[t.status] || "") + "</p>" + (t.why ? '<p class="note"><b>Alasan:</b> ' + esc(t.why) + "</p>" : "") + "</div>";
+    const dup = dupSyms();
+    let h = '<div class="sec"><div class="tk-h">' + ico(mint, t.symbol, true) + '<div><span class="sym bigscore">' + symLabel(t, dup) + "</span> " + catChip(t.category) + " " + chip(t.status) + '</div></div><div class="sub">' + esc(t.name || "") + '</div><div class="mint">' + esc(mint) + '</div><p class="note">' + esc(STR.statuses[t.status] || "") + "</p>" + (t.why ? '<p class="note"><b>Alasan:</b> ' + esc(t.why) + "</p>" : "") + (t.categoryWhy ? '<p class="note"><b>Kategori:</b> ' + esc(t.categoryWhy.join("; ")) + "</p>" : "") +
+      '<p class="note">' + (t.analyzedAt ? "Dianalisis " + new Date(t.analyzedAt).toLocaleString("id-ID") + " (" + hhmmss(t.analyzedAt) + ")" : "Belum dianalisis") + (m.dataStatus ? " · data " + esc(m.dataStatus) + " via " + esc(m.source || "?") : "") + "</p>" + (m.unavailableReason ? '<p class="note">⚑ DATA TIDAK TERSEDIA: ' + esc(m.unavailableReason) + "</p>" : "") +
+      (t.pump ? '<p class="note">pump.fun via PumpPortal (LIVE): ' + (t.pump.graduated ? "baru lulus ke AMM" : "token baru di bonding curve") + (t.pump.mcSol != null ? " · MC awal " + num(t.pump.mcSol, 1) + " SOL" : "") + (t.pump.initialBuySol != null ? " · beli awal kreator " + num(t.pump.initialBuySol, 2) + " SOL" : "") + " " + lab("ESTIMATE") + "</p>" : "") + "</div>";
+    if (t.analyzedAt) h += '<div class="sec"><h3>AI CONSENSUS</h3>' + consBlock(core.consensus(mint)) + "</div>";
     if (sc) {
       h += '<div class="sec"><h3>SKOR</h3><div><span class="bigscore">' + (sc.total == null ? "UNKNOWN" : sc.total) + '</span> <span class="sub">/100 · cakupan data ' + sc.coverage + "%</span></div>" + (sc.unknownReason ? '<p class="note">' + esc(sc.unknownReason) + "</p>" : "");
       const W = D3S.WEIGHTS, D = sc.dims;
@@ -222,76 +565,137 @@
     if (t.debate) {
       h += '<div class="sec"><h3>DEBATE & VALIDATION · ' + esc(d.verdict) + "</h3>" + (d.contradictions.length ? '<ul class="list">' + d.contradictions.map(function (x) { return "<li>" + (x.label ? lab(x.label) + " " : "") + "<b>" + esc(x.severity) + "</b> " + esc(x.text) + "</li>"; }).join("") + "</ul>" : '<p class="note">Tidak ada kontradiksi antar laporan.</p>') + "</div>";
     }
-    if (held) h += '<div class="sec"><h3>POSISI SIMULASI</h3><dl class="kv"><dt>Modal</dt><dd>' + usd(held.costUsd) + "</dd><dt>Harga isi (fill)</dt><dd>" + price(held.fillPrice) + "</dd><dt>Harga terakhir</dt><dd>" + price(held.lastPrice) + "</dd><dt>Nilai</dt><dd>" + usd(held.qty * held.lastPrice) + '</dd></dl><div class="btns"><button class="btn" type="button" data-act="close-pos" data-mint="' + esc(mint) + '">Tutup posisi (simulasi)</button></div></div>';
-    if (m.url) h += '<p><a class="ext" href="' + esc(m.url) + '" target="_blank" rel="noopener noreferrer">Buka di DexScreener ↗</a> · <a class="ext" href="https://rugcheck.xyz/tokens/' + esc(mint) + '" target="_blank" rel="noopener noreferrer">RugCheck ↗</a></p>';
+    h += posBlock(mint) + tokenChart(mint);
+    h += '<div class="btns"><button class="btn primary" type="button" data-act="buy-open" data-mint="' + esc(mint) + '">Beli (PAPER) manual</button></div>';
+    h += '<div class="sec"><h3>BUKA DI SITUS LAIN</h3>' + ext(mint) + (m.url ? '<p class="note"><a class="ext2" href="' + esc(m.url) + '" target="_blank" rel="noopener noreferrer">DexScreener (tautan pair) ↗</a> · <a class="ext2" href="https://rugcheck.xyz/tokens/' + esc(mint) + '" target="_blank" rel="noopener noreferrer">RugCheck ↗</a></p>' : '') + '</div>';
     return h;
   }
+  function posBlock(mint) {
+    let h = "", any = false;
+    core.books().forEach(function (b) {
+      const p = eng(b).state.positions[mint]; if (!p) return; any = true;
+      h += '<dl class="kv"><dt>Buku</dt><dd><span class="tag b-' + b + '">' + esc(PR.PRESETS[b].name) + "</span></dd><dt>Modal</dt><dd>" + usd(p.costUsd) + "</dd><dt>Harga isi (fill)</dt><dd>" + price(p.fillPrice) + "</dd><dt>Harga terakhir</dt><dd>" + price(p.lastPrice) + " <span class=\"sub\">" + (p.markAt ? hhmmss(p.markAt) : "") + "</span></dd><dt>Nilai</dt><dd>" + usd(p.qty * p.lastPrice) + "</dd><dt>TP bertahap</dt><dd>" + (p.tiersDone && p.tiersDone.length ? p.tiersDone.length + " tingkat terjual" : "belum") + '</dd></dl><div class="btns"><button class="btn" type="button" data-act="close-pos" data-mint="' + esc(mint) + '" data-book="' + b + '">Tutup di ' + esc(bookName(b)) + " (simulasi)</button></div>";
+    });
+    return any ? '<div class="sec"><h3>POSISI SIMULASI</h3>' + h + "</div>" : "";
+  }
+  const tokCharts = {};
+  function tokenChart(mint) {
+    const t = core.tokens.get(mint); if (!t) return "";
+    let c = tokCharts[mint];
+    if (!c || (!c.loading && Date.now() - c.at > 90000)) {
+      tokCharts[mint] = { loading: true, at: Date.now(), prev: c && c.res };
+      core.ohlcv(mint).then(function (r) { tokCharts[mint] = { loading: false, at: Date.now(), res: r }; schedule(); }).catch(function (e) { tokCharts[mint] = { loading: false, at: Date.now(), res: { ok: false, state: "DATA UNAVAILABLE", reason: String(e && e.message || e) } }; schedule(); });
+      c = tokCharts[mint];
+    }
+    const r = c.loading ? c.prev : c.res;
+    let body;
+    if (!r) body = '<p class="note">Memuat candle dari GeckoTerminal…</p>';
+    else if (!r.ok) body = '<p class="note">⚑ DATA UNAVAILABLE: ' + esc(r.reason) + "</p>";
+    else {
+      const cs = r.candles, last = cs[cs.length - 1];
+      body = chartSeg() + '<svg class="tkc" data-mode="' + chartMode() + '" viewBox="0 0 360 150" preserveAspectRatio="none" aria-label="Grafik harga token">' + (chartMode() === "line" ? lineSvg(cs.map(function (k) { return { t: k.t, v: k.c }; }), 360, 150, null, "gt") : candleSvg(cs, 360, 150, null)) + '</svg><p class="note">Candle ' + r.aggMin + " menit · " + cs.length + " bar · terakhir " + hhmmss(last.t) + " · O " + price(last.o) + " H " + price(last.h) + " L " + price(last.l) + " C " + price(last.c) + " · sumber " + esc(r.source) + " (diambil " + hhmmss(r.at) + ")</p>";
+    }
+    return '<div class="sec"><h3>GRAFIK HARGA ' + (r && r.ok ? '<span class="chip s-hold">LIVE</span>' : r ? '<span class="chip l-UNKNOWN">DATA UNAVAILABLE</span>' : "") + "</h3>" + body + "</div>";
+  }
+  function sumKv(st, m, e) {
+    return '<dl class="kv"><dt>Ekuitas</dt><dd>' + usd(st.equity) + "</dd><dt>Kas (ledger)</dt><dd>" + usd(st.cash) + "</dd><dt>Nilai posisi (mark ESTIMATE)</dt><dd>" + usd(st.positionsValue) + (st.marks.stale || st.marks.entryOnly ? ' <span class="chip s-watch">MARK STALE</span>' : "") + "</dd><dt>P/L total</dt><dd class=\"" + cls(st.pnl) + '">' + (st.status === "NO_TRADE" ? "NO TRADE" : usd(st.pnl) + " (" + pct(st.pnlPct) + ")") + "</dd><dt>P/L terealisasi</dt><dd>" + usd(st.realized) + "</dd><dt>P/L belum terealisasi</dt><dd>" + usd(st.unrealized) + "</dd><dt>Win rate</dt><dd>" + (st.winRate == null ? "— (belum ada trade selesai)" : st.winRate.toFixed(1) + "% (" + st.wins + "/" + st.closedCount + ")") + "</dd><dt>Max drawdown</dt><dd>" + (st.maxDrawdownPct == null ? "—" : st.maxDrawdownPct.toFixed(2) + "%") + "</dd><dt>Expectancy / trade</dt><dd>" + (m.expectancyPct == null ? "—" : pct(m.expectancyPct, 2) + " " + lab(m.label)) + "</dd><dt>Profit factor</dt><dd>" + (m.profitFactor == null ? "—" : m.profitFactor === Infinity ? "∞ (tanpa rugi)" : m.profitFactor.toFixed(2)) + "</dd><dt>Ledger</dt><dd>" + (st.ledgerOk ? '<span class="chip s-hold">COCOK</span> ' + st.ledgerEntries + " entri" : '<span class="chip s-risk">MISMATCH</span> ' + esc(st.ledgerDiffs.join("; "))) + "</dd><dt>Mulai</dt><dd>" + new Date(st.startedAt).toLocaleString("id-ID") + "</dd></dl>";
+  }
+  function viewSeg(act) { return '<div class="seg in-sheet">' + PR.ORDER.map(function (b) { return '<button type="button" data-act="' + (act || "view") + '" data-book="' + b + '" class="b-' + b + (b === view ? " on" : "") + '">' + esc(bookName(b)) + "</button>"; }).join("") + "</div>"; }
+  function openSection(books) {
+    let n = 0, h = "";
+    books.forEach(function (b) { const ps = eng(b).state.positions; Object.keys(ps).forEach(function (k) { n++; h += openRow(ps[k], b, true); }); });
+    return { n: n, h: n ? '<ul class="list pr-list">' + h + "</ul>" : '<p class="note">Tidak ada posisi terbuka.</p>' };
+  }
+  function closedSection(books) {
+    const rows = allClosed(books, 100);
+    return { n: rows.length, h: rows.length ? '<ul class="list pr-list">' + rows.map(function (r) { return closedRow(r.t, r.b); }).join("") + "</ul>" : '<p class="note">BELUM ADA TRADE SELESAI.</p>' };
+  }
   function renderPortfolio() {
-    const st = core.engine.stats(), ps = core.engine.state.positions, cl = core.engine.state.closed;
-    const fees = cl.reduce(function (a, t) { return a + t.feesUsd; }, 0);
-    let h = '<div class="warnbox">SIMULASI. Saldo virtual, tidak ada uang atau wallet sungguhan. ' + esc(STR.fees) + "</div>";
-    h += '<div class="sec"><h3>RINGKASAN</h3><dl class="kv"><dt>Ekuitas</dt><dd>' + usd(st.equity) + "</dd><dt>Kas</dt><dd>" + usd(st.cash) + "</dd><dt>P/L total</dt><dd class=\"" + cls(st.pnl) + '">' + usd(st.pnl) + " (" + pct(st.pnlPct) + ")</dd><dt>P/L terealisasi</dt><dd>" + usd(st.realized) + "</dd><dt>Win rate</dt><dd>" + (st.winRate == null ? "— (belum ada trade)" : st.winRate.toFixed(1) + "% (" + st.wins + "/" + st.closedCount + ")") + "</dd><dt>Max drawdown</dt><dd>" + st.maxDrawdownPct.toFixed(2) + "%</dd><dt>Total biaya (ESTIMATE)</dt><dd>" + usd(fees) + "</dd><dt>Mulai</dt><dd>" + new Date(st.startedAt).toLocaleString("id-ID") + "</dd></dl></div>";
-    const keys = Object.keys(ps);
-    h += '<div class="sec"><h3>POSISI TERBUKA (' + keys.length + ")</h3>" + (keys.length ? '<ul class="list">' + keys.map(function (k) {
-      const p = ps[k], v = p.qty * p.lastPrice, pl = v - p.costUsd;
-      return '<li><button class="row-btn" type="button" data-act="token" data-mint="' + esc(k) + '"><span class="sym">' + esc(p.symbol) + '</span><span class="rt ' + cls(pl) + '">' + usd(pl) + " (" + pct(pl / p.costUsd * 100, 1) + ')</span><span class="why">Modal ' + usd(p.costUsd) + " · nilai " + usd(v) + " · buka " + hhmm(p.openedAt) + " · tiket " + esc(p.ticketId.slice(0, 8)) + '</span></button><button class="btn" type="button" data-act="close-pos" data-mint="' + esc(k) + '">Tutup (simulasi)</button></li>';
-    }).join("") + "</ul>" : '<p class="note">Tidak ada posisi terbuka.</p>') + "</div>";
-    h += '<div class="sec"><h3>RIWAYAT (' + cl.length + ")</h3>" + (cl.length ? '<ul class="list">' + cl.slice().reverse().slice(0, 100).map(function (t) {
-      return '<li><div class="row-btn"><span class="sym">' + esc(t.symbol) + '</span><span class="rt ' + cls(t.pnlUsd) + '">' + usd(t.pnlUsd) + " (" + pct(t.pnlPct, 1) + ')</span><span class="why">' + esc(t.reason) + " · " + hhmm(t.openedAt) + "→" + hhmm(t.closedAt) + " · biaya " + usd(t.feesUsd) + "</span></div></li>";
-    }).join("") + "</ul>" : '<p class="note">Belum ada trade tertutup.</p>') + "</div>";
+    const e = eng(), st = e.stats(), solUsd = core.sol && core.sol.priceUsd || null, m = D3M.compute(e.state, solUsd);
+    const cl = e.state.closed, fees = cl.reduce(function (a, t) { return a + t.feesUsd; }, 0);
+    const o = openSection([view]), c = closedSection([view]);
+    let h = '<div class="warnbox">SIMULASI. Saldo virtual, tidak ada uang atau wallet sungguhan. ' + esc(STR.fees) + "</div>" + viewSeg() +
+      '<div class="sec"><h3>RINGKASAN · ' + esc(PR.PRESETS[view].name).toUpperCase() + "</h3>" + sumKv(st, m, e) + '<p class="note">Total biaya trade selesai (ESTIMATE): ' + usd(fees) + ". Angka diturunkan dari ledger append-only (satu sumber).</p></div>";
+    h += '<div class="sec"><h3>POSISI TERBUKA (' + o.n + ")</h3>" + o.h + "</div>";
+    h += '<div class="sec"><h3>RIWAYAT (' + c.n + ")</h3>" + c.h + "</div>";
     if (core.lastReport) h += '<div class="sec"><h3>PERFORMANCE & REPORTING</h3>' + core.lastReport.lines.map(function (l) { return '<p class="note">' + esc(l) + "</p>"; }).join("") + core.lastReport.mistakes.map(function (l) { return '<p class="note">⚑ ' + esc(l) + "</p>"; }).join("") + "</div>";
-    h += '<div class="sec"><h3>AKSI</h3><div class="btns"><button class="btn" type="button" data-act="export" data-fmt="json">Export laporan (JSON)</button><button class="btn" type="button" data-act="export" data-fmt="csv">Export trade (CSV)</button><button class="btn danger' + (resetArmed > Date.now() ? " armed" : "") + '" type="button" data-act="reset">' + (resetArmed > Date.now() ? "Ketuk lagi untuk reset" : "Reset portofolio simulasi") + "</button></div></div>";
+    h += '<div class="sec"><h3>AKSI</h3><div class="btns"><button class="btn" type="button" data-act="export" data-fmt="json">Export laporan (JSON)</button><button class="btn" type="button" data-act="export" data-fmt="csv">Export trade (CSV)</button><button class="btn danger' + (resetArmed > Date.now() ? " armed" : "") + '" type="button" data-act="reset">' + (resetArmed > Date.now() ? "Ketuk lagi untuk reset" : "Reset SEMUA buku simulasi") + "</button></div></div>";
     return h;
+  }
+  function renderPositions() { const o = openSection(core.books()); return '<p class="note">Semua posisi terbuka di keenam profil (tiap profil punya kas & ledger sendiri). Harga terakhir = mark ESTIMATE.</p>' + o.h; }
+  function renderHistory() { const c = closedSection(core.books()); return '<p class="note">Semua trade selesai (' + c.n + "). P/L termasuk hasil jual parsial (TP bertahap), biaya, dan slippage (ESTIMATE). Multiple = hasil jual ÷ modal.</p>" + c.h; }
+  function metricsBox(x, leaderId) {
+    const m = x.m, sc = x.screen || {}, tc = x.m;
+    const rules = Object.keys(sc.byRule || {}).sort(function (a, b) { return sc.byRule[b] - sc.byRule[a]; }).slice(0, 4).map(function (k) { return k + "×" + sc.byRule[k]; }).join(", ");
+    return '<div class="bookbox"><h4><span class="tag b-' + x.id + '">' + esc(bookName(x.id)) + "</span> " + esc(x.name) + " " + lab(m.label) + (leaderId === x.id ? ' <span class="chip s-hold">UNGGUL</span>' : "") + "</h4>" +
+      (m.sampleOk ? "" : '<p class="note">Sampel terlalu kecil: ' + m.trades + " dari " + m.minSample + " trade. Metrik = HYPOTHESIS, jangan disimpulkan.</p>") +
+      '<dl class="kv"><dt>Trade selesai</dt><dd>' + m.trades + " (" + m.wins + " menang / " + m.losses + " kalah) " + lab(m.countLabel || "ESTIMATE") + "</dd><dt>Posisi terbuka</dt><dd>" + m.open + "</dd><dt>Win rate</dt><dd>" + (m.winRate == null ? "—" : m.winRate.toFixed(0) + "%") + "</dd><dt>Net PnL</dt><dd class=\"" + cls(m.netUsd) + '">' + (m.trades ? usd(m.netUsd) + " · " + pct(m.netPct) + " · " + (m.netSol == null ? "SOL UNKNOWN" : num(m.netSol, 3) + " SOL (ESTIMATE)") : "—") + "</dd><dt>Expectancy</dt><dd>" + (m.expectancyUsd == null ? "—" : usd(m.expectancyUsd) + " · " + pct(m.expectancyPct) + (m.expectancySe != null ? " ±" + num(m.expectancySe, 1) + "%" : "")) + "</dd><dt>Profit factor</dt><dd>" + (m.profitFactor == null ? "—" : m.profitFactor === Infinity ? "∞" : m.profitFactor.toFixed(2)) + "</dd><dt>Avg menang / kalah</dt><dd>" + (m.avgWinPct == null ? "—" : pct(m.avgWinPct, 1)) + " / " + (m.avgLossPct == null ? "—" : pct(m.avgLossPct, 1)) + "</dd><dt>Max drawdown</dt><dd>" + (m.maxDrawdownPct == null ? "—" : m.maxDrawdownPct.toFixed(2) + "%") + "</dd><dt>Multiple terbaik</dt><dd>" + (m.bestMultiple == null ? "—" : m.bestMultiple.toFixed(2) + "x") + "</dd><dt>Hasil ≈ 0 (rug/mati)</dt><dd>" + (m.zeroPct == null ? "—" : m.zeroCount + " (" + m.zeroPct.toFixed(0) + "%)") + "</dd><dt>Belum terealisasi</dt><dd>" + usd(m.unrealizedUsd) + "</dd><dt>Corong</dt><dd>dilihat " + (sc.seen || 0) + " · lolos filter " + (sc.passed || 0) + " · dibuka " + (sc.opened || 0) + "</dd><dt>Penolakan terbanyak</dt><dd>" + esc(rules || "—") + "</dd></dl></div>";
+  }
+  function renderCompare() {
+    const c = core.compare();
+    return '<p class="note">Enam profil (termasuk EXTREME MODE) berjalan paralel, masing-masing dengan kas, ledger, dan tiket Risk Guard sendiri (tidak saling memengaruhi). Semua angka dari ledger; ini simulasi, bukan hasil nyata.</p><div class="' + (c.leader.ready ? "okbox" : "warnbox") + '">' + esc(c.leader.text) + "</div>" + c.list.map(function (x) { return metricsBox(x, c.leader.ready ? c.leader.leader : null); }).join("") +
+      '<p class="note">Aturan: pemenang hanya disebut bila SEMUA profil punya ≥ ' + D3M.MIN_SAMPLE + " trade selesai dan dinilai dari expectancy per trade; selisih dalam 2× galat baku ditandai belum signifikan. Tidak ada target profit harian.</p>";
+  }
+  const ENTRY_LBL = { categories: "Kategori", minScore: "Skor min", minCoverage: "Cakupan data min (%)", minLiquidityUsd: "Likuiditas min ($)", minAgeMin: "Umur min (mnt)", maxAgeMin: "Umur maks (mnt)", minAccel: "Percepatan volume min (x)", minTxnsM5: "Transaksi 5m min", minTxnsH1: "Transaksi 1j min", minBuyRatioM5: "Rasio beli 5m min", minBuyRatioH1: "Rasio beli 1j min", minChangeH1: "Δ1j min (%)", maxChangeH1: "Δ1j maks (%)", minChangeM5: "Δ5m min (%)", minVolatility: "Volatilitas min", maxImpactPct: "Dampak harga maks (%)", maxPriceDiffPct: "Selisih harga DEX–Jupiter maks (%)", maxTopHolderPct: "Holder terbesar maks (%)", maxTop10Pct: "10 holder maks (%)", maxInsiderPct: "Insider maks (%)", requireJupiterPrice: "Wajib harga Jupiter", smartMoney: "Smart money" };
+  function renderStrategy() {
+    return '<div class="warnbox"><b>Catatan jujur.</b> Studi independen (mis. studi pre-registered arrowalgo, 416 strategi) tidak menemukan filter, timing masuk, atau aturan keluar yang untung SETELAH biaya pada memecoin Solana baru, dan ±90% koin pump.fun yang lulus turun ke <= 20% harga migrasi. Semua profil di sini adalah HYPOTHESIS untuk diuji, bukan janji. Tidak ada win rate yang dijanjikan.</div>' + '<p class="note">Filter profil hanya MENAMBAH syarat di atas Risk Guard (R1–R12, veto, tiket sekali pakai) dan tidak pernah melonggarkannya. Kategori AVOID tidak dibeli profil mana pun. Data yang hilang pada filter aktif = ditolak. Smart money tidak tersambung = filter tidak aktif (UNKNOWN), tidak dikarang.</p>' + PR.ORDER.map(function (b) {
+      const p = PR.PRESETS[b], en = p.engine, f = function (x) { return x == null ? "—" : Math.round(x * 100) + "%"; };
+      return '<div class="bookbox"><h4><span class="tag b-' + b + '">' + esc(p.short) + "</span> " + esc(p.name) + '</h4><p class="note">' + esc(p.desc) + '</p><dl class="kv"><dt>Ukuran posisi</dt><dd>' + f(en.sizePct) + " ekuitas · maks " + en.maxOpen + " posisi" + (en.maxExposurePct ? " · eksposur ≤ " + f(en.maxExposurePct) : "") + "</dd><dt>TP bertahap</dt><dd>" + (en.tpLadder || []).map(function (t) { return "+" + Math.round(t.at * 100) + "% jual " + Math.round(t.sell * 100) + "%"; }).join(" · ") + "</dd><dt>Stop loss</dt><dd>-" + f(en.stopLoss) + "</dd><dt>Trailing</dt><dd>" + f(en.trailPct) + " setelah +" + f(en.trailStart) + "</dd><dt>Time stop</dt><dd>" + en.timeStopMin + " mnt</dd><dt>Batas rugi harian</dt><dd>" + core.settings.dailyLossPct + "% dari total saldo awal hari (global, Pengaturan)</dd>" + (en.cooldownAfterLossMin ? "<dt>Jeda setelah rugi</dt><dd>" + en.cooldownAfterLossMin + " mnt</dd>" : "") + Object.keys(p.entry).map(function (k) { const v = p.entry[k]; return "<dt>" + esc(ENTRY_LBL[k] || k) + "</dt><dd>" + esc(Array.isArray(v) ? v.join(", ") : v === true ? "ya" : String(v)) + "</dd>"; }).join("") + "</dl></div>";
+    }).join("");
   }
   function renderActivity() {
     return '<div class="btns"><button class="btn" type="button" data-act="verify-log">Verifikasi rantai log (hash)</button></div><p class="note" id="chain-res"></p><ul class="list">' +
-      (core.logs.length ? core.logs.slice(0, 200).map(function (e) { return '<li class="log-row ' + esc(e.level) + '"><span class="t">' + hhmm(e.at) + "</span>[" + esc(e.agent) + "] " + esc(e.msg) + "</li>"; }).join("") : '<li class="note">Belum ada aktivitas di sesi ini.</li>') + "</ul>";
+      (core.logs.length ? core.logs.slice(0, 200).map(function (e) { return '<li class="log-row ' + esc(e.level) + '"><span class="t">' + hhmmss(e.at) + "</span>[" + esc(e.agent) + "] " + esc(e.msg) + "</li>"; }).join("") : '<li class="note">Belum ada aktivitas di sesi ini.</li>') + "</ul>";
   }
   function provRows() {
     const names = { dexscreener: "DexScreener", geckoterminal: "GeckoTerminal", rugcheck: "RugCheck", jupiter: "Jupiter Price v3", publicnode: "Solana RPC (PublicNode)" };
+    const pf = core.pump && core.pump.status();
     return '<ul class="list">' + Object.keys(names).map(function (k) {
       const p = core.providers[k];
       const st = p ? p.status : "BELUM DICEK";
       return "<li><b>" + esc(names[k]) + '</b> <span class="chip ' + (st === "CONNECTED" ? "s-hold" : st === "BELUM DICEK" ? "" : "s-risk") + '">' + esc(st) + '</span><div class="sub">' + (p ? "OK " + p.ok + " · gagal " + p.err + (p.ms != null ? " · " + p.ms + " ms" : "") + (p.lastAt ? " · " + ago(p.lastAt) + " lalu" : "") + (p.lastError ? " · error terakhir: " + esc(p.lastError) : "") : "Belum ada permintaan") + "</div></li>";
-    }).join("") + META.NOT_CONNECTED.map(function (n) { return "<li><b>" + esc(n.name) + '</b> <span class="chip">NOT CONNECTED</span><div class="sub">' + esc(n.why) + "</div></li>"; }).join("") + "</ul>";
+    }).join("") + (pf ? "<li><b>pump.fun via PumpPortal</b> <span class=\"chip " + (pf.state === "LIVE" ? "s-hold" : pf.state === "TIDAK TERSEDIA" ? "s-risk" : "") + '">' + esc(pf.state === "LIVE" ? "LIVE" : pf.state) + '</span><div class="sub">WebSocket publik pihak ketiga (bukan API resmi pump.fun, yang memblokir CORS). Token baru &amp; kelulusan ke AMM. ' + (pf.state === "LIVE" ? "Diterima: " + pf.counts.create + " baru, " + pf.counts.migrate + " lulus · pesan terakhir " + (pf.lastMsgAt ? ago(pf.lastMsgAt) + " lalu" : "—") : pf.state === "TIDAK TERSEDIA" ? "DATA TIDAK TERSEDIA: " + esc(pf.error || "?") + " · percobaan ulang " + pf.attempt : "Aktif saat scan berjalan.") + " Feed transaksi per token butuh kunci API berdana: tidak dipakai.</div></li>" : "") +
+      META.NOT_CONNECTED.map(function (n) { return "<li><b>" + esc(n.name) + '</b> <span class="chip">NOT CONNECTED</span><div class="sub">' + esc(n.why) + "</div></li>"; }).join("") + '<li><b>X (Twitter)</b> <span class="chip">NOT CONNECTED</span><div class="sub">Butuh kunci API yang tidak boleh disimpan di situs statis publik. Tidak dipakai.</div></li></ul>';
   }
   function renderProviders() { return provRows() + '<div class="btns"><button class="btn" type="button" data-act="probe">Cek ulang provider</button></div>'; }
   function renderSettings() {
-    const P = core.engine.params, s = core.settings;
-    const ind = core.independence();
-    return '<div class="sec"><h3>MODE</h3><div class="lockbox"><b>PAPER MODE · aktif</b><p class="note">' + esc(STR.mode) + '</p><button class="btn" type="button" data-act="sheet" data-sheet="wallet" data-push="1">Wallet (connect saja) & Real Mode TERKUNCI ›</button></div></div>' +
+    const s = core.settings;
+    return '<div class="sec"><h3>MODE</h3><div class="lockbox"><b>PAPER MODE · HIGH-RISK FLIP · aktif</b><p class="note">' + esc(STR.mode) + '</p><button class="btn" type="button" data-act="sheet" data-sheet="wallet" data-push="1">Wallet (dinonaktifkan) & Real Mode TERKUNCI ›</button></div></div>' +
       '<div class="sec"><h3>PROVIDER</h3>' + provRows() + "</div>" +
-      '<div class="sec"><h3>AGEN (SIMULATED-INDEPENDENT · modul klien)</h3><ul class="list">' + Object.keys(META.AGENTS).map(function (a) { const m = core.agentMeta[a] || {}; return "<li><b>" + esc(META.AGENTS[a].title) + '</b> <span class="chip">' + esc(m.state || "?") + '</span><div class="sub">' + esc(META.AGENTS[a].role) + " · Web Worker · panggilan " + (m.calls || 0) + " · error " + (m.errors || 0) + "</div></li>"; }).join("") + "</ul></div>" +
-      '<div class="sec"><h3>KRITERIA INDEPENDENSI A1–A8</h3><ul class="list">' + ind.map(function (x) { return "<li><b>" + x.id + " " + esc(x.name) + '</b> <span class="chip ' + (x.result === "PASS" ? "s-hold" : x.result === "FAIL" ? "s-risk" : "s-watch") + '">' + esc(x.result) + '</span><div class="sub">' + esc(x.note) + "</div></li>"; }).join("") + '</ul><p class="note">Status keseluruhan: SIMULATED-INDEPENDENT. Independensi penuh butuh server (BLOCKED).</p></div>' +
-      '<div class="sec"><h3>PARAMETER PAPER (ESTIMATE)</h3><dl class="kv"><dt>Ukuran posisi</dt><dd>' + (P.sizePct * 100) + "% ekuitas</dd><dt>Maks posisi</dt><dd>" + P.maxOpen + "</dd><dt>Biaya</dt><dd>" + (P.feePct * 100) + "% + $" + P.priorityUsd + "</dd><dt>Slippage dasar</dt><dd>" + (P.baseSlip * 100) + "% + dampak pool</dd><dt>TP / SL</dt><dd>+" + (P.takeProfit * 100) + "% / -" + (P.stopLoss * 100) + "%</dd><dt>Trailing</dt><dd>" + (P.trailPct * 100) + "% setelah +" + (P.trailStart * 100) + "%</dd><dt>Time stop</dt><dd>" + P.timeStopMin + " mnt</dd><dt>Batas rugi harian</dt><dd>" + (P.dailyLossPct * 100) + "%</dd><dt>Siklus</dt><dd>" + s.cycleSec + " dtk · " + s.perCycle + " token</dd></dl>" +
-      '<div class="field"><label for="f-start">Modal virtual awal (berlaku saat reset)</label><input id="f-start" type="number" min="100" max="1000000" step="100" value="' + esc(s.startBalance) + '"></div><div class="btns"><button class="btn" type="button" data-act="save-start">Simpan</button></div></div>' +
+      '<div class="sec"><h3>AGEN (SIMULATED-INDEPENDENT · modul klien)</h3><ul class="list">' + Object.keys(META.AGENTS).map(function (a) { const m = core.agentMeta[a] || {}; const bad = m.state === "TIDAK TERSEDIA" || m.state === "GAGAL"; return '<li class="ag-set"><span class="av sm">' + AICON[a] + "</span><div><b>" + esc(META.AGENTS[a].title) + '</b> <span class="chip ' + (bad ? "s-risk" : "") + '">' + esc(m.state || "?") + '</span><div class="sub">' + esc(META.AGENTS[a].role) + " · Web Worker · panggilan " + (m.calls || 0) + " · error " + (m.errors || 0) + (m.respawns ? " · dimulai ulang " + m.respawns + "x" : "") + (bad && m.lastError ? " · " + esc(m.lastError) : "") + "</div></div></li>"; }).join("") + "</ul>" + (core.risk.ready ? "" : '<p class="note">⚑ Risk Guard TIDAK TERSEDIA: ' + esc(core.risk.error) + ". Entri/keluar diblokir sampai pulih (tanpa tiket tidak ada transaksi).</p>") + "</div>" +
+      '<div class="sec"><h3>KRITERIA INDEPENDENSI A1–A8</h3>' + indSummary() + '<div class="btns"><button class="btn" type="button" data-act="sheet" data-sheet="independence">Buka panel independensi</button><button class="btn" type="button" data-act="sheet" data-sheet="sources">Sumber Data</button></div></div>' +
+      '<div class="sec"><h3>PARAMETER GLOBAL</h3><dl class="kv"><dt>Biaya</dt><dd>token pump.fun 1,25% + 0,45% app / sisi; DEX lain 1,0% / sisi; prioritas $0,15 / tx (HYPOTHESIS)</dd><dt>Slippage</dt><dd>1% (likuiditas >= $30 rb) / 1,5% (tipis) + dampak pool</dd><dt>Latensi & gagal-tx</dt><dd>' + s.latencySec + ' dtk sebelum fill · ' + Math.round((s.failProb || 0) * 100) + '% tx gagal (biaya prioritas tetap dibayar)</dd><dt>Siklus</dt><dd>' + s.cycleSec + " dtk · " + s.perCycle + " token/siklus · paralel " + (s.concurrency || 2) + '</dd></dl><p class="note">Parameter tiap profil: lihat Profil strategi.</p><button class="btn" type="button" data-act="sheet" data-sheet="strategy" data-push="1">Profil strategi ›</button>' +
+      '<div class="field"><label for="f-start">Modal virtual awal per profil (berlaku saat reset)</label><input id="f-start" type="number" min="100" max="1000000" step="100" value="' + esc(s.startBalance) + '"></div><div class="btns"><button class="btn sm" type="button" data-act="start-preset" data-v="500">$500</button><button class="btn sm" type="button" data-act="start-preset" data-v="1000">$1.000</button></div>' +
+      '<div class="field"><label for="f-minusd">Min per trade (USD)</label><input id="f-minusd" type="number" min="0" max="1000" step="1" value="' + esc(s.minTradeUsd) + '"></div><p class="note">Trade yang ukurannya (dihitung) di bawah nilai ini dilewati; alasan dicatat: "di bawah min per trade".</p><p class="err" id="f-err-minTradeUsd"></p>' +
+      '<div class="field"><label for="f-dloss">Batas rugi harian (% dari total saldo)</label><input id="f-dloss" type="number" min="1" max="100" step="1" value="' + esc(s.dailyLossPct) + '"></div><p class="note" id="f-dloss-eq">' + paperLossEq(s.dailyLossPct) + '</p><p class="err" id="f-err-dailyLossPct"></p>' +
+      '<p class="note">Rugi = realisasi + belum realisasi dibanding ekuitas total (kas + posisi di-mark) saat tengah malam lokal. Bila tercapai: status DAILY LOSS LIMIT HIT, Risk Guard menolak BUY baru sampai hari lokal berikutnya (tidak bisa dilewati, tidak pulih walau harga rebound). Posisi terbuka TIDAK dijual paksa. Aturan anti-rug tidak berubah.</p>' +
+      '<div class="btns"><button class="btn" type="button" data-act="save-paper">Simpan</button></div></div>' +
       '<div class="sec"><h3>LABEL DATA</h3><ul class="list">' + Object.keys(STR.labels).map(function (k) { return "<li>" + lab(k) + " " + esc(STR.labels[k]) + "</li>"; }).join("") + "</ul></div>" +
-      '<div class="sec"><h3>TENTANG</h3><dl class="kv"><dt>Versi</dt><dd>' + esc(META.VERSION) + "</dd><dt>Hash konfigurasi</dt><dd>" + esc((core.configHash || "").slice(0, 16)) + "…</dd><dt>Kunci tiket Risk Guard</dt><dd>" + esc(core.riskKeyId || "") + '</dd></dl><p class="note">' + esc(STR.ticket) + "</p></div>";
+      '<div class="sec"><h3>TENTANG</h3><dl class="kv"><dt>Versi</dt><dd>' + esc(META.VERSION) + "</dd><dt>Hash konfigurasi</dt><dd>" + esc((core.configHash || "").slice(0, 16)) + "…</dd><dt>Kunci tiket Risk Guard</dt><dd>" + esc(core.riskKeyId || "—") + '</dd></dl><p class="note">' + esc(STR.ticket) + "</p></div>";
   }
   function renderWallet() {
-    const r = core.settings.real, w = D3W.state();
-    let c = "";
-    if (w.status === "CONNECTED") {
-      c = '<dl class="kv"><dt>Status</dt><dd><span class="chip s-hold">TERHUBUNG</span></dd><dt>Alamat publik</dt><dd>' + esc(D3W.short(w.publicKey)) + '</dd><dt>Saldo SOL</dt><dd>' + (w.balanceSol == null ? (w.balanceError ? "UNKNOWN" : "memuat…") : w.balanceSol.toLocaleString("en-US", { maximumFractionDigits: 9 }) + " SOL") + '</dd></dl><div class="mint">' + esc(w.publicKey) + '</div><p class="note">Saldo dibaca dari Solana RPC (PublicNode, getBalance)' + (w.balanceAt ? " · " + hhmm(w.balanceAt) : "") + (w.balanceError ? " · error: " + esc(w.balanceError) : "") + '</p><div class="btns"><button class="btn" type="button" data-act="wallet-balance">Muat ulang saldo</button><button class="btn danger" type="button" data-act="wallet-disconnect">Disconnect</button></div>';
-    } else if (w.status === "NO_PROVIDER") {
-      c = D3W.isIOS()
-        ? '<p class="note">Phantom tidak terdeteksi di browser ini. Di iPhone, buka D3RS di dalam aplikasi Phantom (browser di dalam Phantom), lalu ketuk Connect di sana.</p><div class="btns"><a class="btn" href="' + esc(D3W.browseLink()) + '" rel="noopener noreferrer">Buka di aplikasi Phantom</a></div>'
-        : '<p class="note">Ekstensi Phantom tidak terdeteksi. Pasang Phantom untuk browser ini dari situs resminya, lalu muat ulang halaman.</p><div class="btns"><a class="btn" href="https://phantom.com/download" target="_blank" rel="noopener noreferrer">Install Phantom ↗</a></div>';
-    } else {
-      c = '<div class="btns"><button class="btn" type="button" data-act="wallet-connect"' + (w.status === "CONNECTING" ? " disabled" : "") + ">" + (w.status === "CONNECTING" ? "Menunggu persetujuan di Phantom…" : "Connect Phantom") + "</button></div>";
-    }
-    if (w.error) c += '<p class="note">' + esc(w.error) + "</p>";
-    return '<div class="sec"><h3>PHANTOM (CONNECT SAJA)</h3><div class="lockbox">' + c + '<p class="note">' + esc(STR.wallet) + '</p></div></div>' +
-      '<div class="warnbox">' + esc(STR.real) + '</div>' +
+    const r = core.settings.real;
+    return '<div class="sec"><h3>PHANTOM</h3><div class="lockbox"><b>Trading PAPER · Phantom hanya-lihat (tanpa tanda tangan)</b><p class="note">' + esc(STR.wallet) + '</p></div></div><div class="warnbox">' + esc(STR.real) + "</div>" +
+      '<div class="sec"><h3>DOMPET AUTOPILOT (HANYA-BACA)</h3><p class="note">Eksekusi nyata dijalankan oleh bot di sisi server lewat Phantom MCP pada dompet flip khusus, BUKAN oleh aplikasi ini, dan hanya setelah audit disetujui pemilik. Di sini Anda hanya MELIHAT saldo, posisi dan riwayat dompet itu dari RPC publik berdasarkan alamat. Aplikasi ini tidak pernah meminta tanda tangan dan tidak menyimpan kunci/seed.</p><div class="field"><label for="rv-addr">Alamat dompet</label><input id="rv-addr" type="text" autocomplete="off" spellcheck="false" value="' + esc(r.watchAddress || D3RV.DEFAULT_WATCH) + '" placeholder="alamat publik Solana"></div><div class="btns"><button class="btn" type="button" data-act="rv-load">Muat (hanya-baca)</button><button class="btn" type="button" data-act="rv-phantom">Hubungkan Phantom (lihat saja)</button></div><div id="rv-out">' + rvHtml + '</div><p class="note"><b>Tarik dana:</b> buka aplikasi Phantom Anda dan kirim dari sana (<a class="ext2" href="https://phantom.com/" target="_blank" rel="noopener noreferrer">phantom.com ↗</a>). Aplikasi ini tidak bisa memindahkan dana.</p><p class="note">Trading Real Mode di aplikasi: <b>TERKUNCI</b>.</p></div>' +
+      '<div class="sec"><h3>RENCANA MULTI-WALLET (TERKUNCI, tidak aktif di v0.5.0)</h3><p class="note">Koneksi wallet TERKUNCI. Desain Real Mode nanti memakai Solana Wallet Standard (satu antarmuka untuk Phantom, Solflare, Backpack, dll.) dengan sambung manual oleh pengguna, tanpa auto-connect, hanya alamat publik dan baca saldo, setiap transaksi disetujui di wallet. Tidak ada kode koneksi wallet yang dimuat di versi ini.</p></div>' +
       '<div class="sec"><h3>BATAS REAL MODE (disimpan, belum aktif)</h3>' +
-      '<div class="field"><label for="r-max">Maks total belanja (SOL)</label><input id="r-max" type="number" min="0" max="0.5" step="0.01" value="' + esc(r.maxSpendSol) + '"></div>' +
-      '<div class="field"><label for="r-per">Maks per trade (SOL)</label><input id="r-per" type="number" min="0" max="0.5" step="0.01" value="' + esc(r.perTradeSol) + '"></div>' +
-      '<div class="field"><label for="r-slip">Slippage maks (%)</label><input id="r-slip" type="number" min="0.1" max="3" step="0.1" value="' + esc(r.slippagePct) + '"></div>' +
-      '<div class="field"><label for="r-loss">Batas rugi harian (SOL)</label><input id="r-loss" type="number" min="0" max="0.5" step="0.01" value="' + esc(r.dailyLossSol) + '"></div>' +
-      '<div class="btns"><button class="btn" type="button" data-act="save-real">Simpan batas</button></div><p class="note">Nilai dibatasi: total ≤ 0,5 SOL, slippage ≤ 3%. Menyimpan batas TIDAK membuka Real Mode.</p></div>';
+      '<div class="field"><label for="r-min">Min per trade (SOL)</label><input id="r-min" type="number" min="0" step="0.001" value="' + esc(r.minPerTradeSol) + '"></div><p class="err" id="r-err-minPerTradeSol"></p>' +
+      '<div class="field"><label for="r-per">Maks per trade (SOL)</label><input id="r-per" type="number" min="0" step="0.01" value="' + esc(r.perTradeSol) + '"></div><p class="err" id="r-err-perTradeSol"></p>' +
+      '<div class="field"><label for="r-slip">Slippage maks (%)</label><input id="r-slip" type="number" min="0.1" max="3" step="0.1" value="' + esc(r.slippagePct) + '"></div><p class="err" id="r-err-slippagePct"></p>' +
+      '<div class="field"><label for="r-loss">Batas rugi harian (% dari total saldo)</label><input id="r-loss" type="number" min="1" max="100" step="1" value="' + esc(r.dailyLossPct) + '"></div><p class="note" id="r-loss-eq">' + lossEq(r.dailyLossPct) + '</p><p class="err" id="r-err-dailyLossPct"></p>' +
+      '<div class="btns"><button class="btn" type="button" data-act="save-real">Simpan batas</button></div><p class="note">Isi Min dan Maks per trade saja: 0 &lt; min ≤ maks. Batas rugi harian = persentase dari TOTAL saldo wallet (1–100%, bawaan 50%); mencapainya hanya memblokir pembelian BARU, tidak pernah menjual paksa. Menyimpan batas TIDAK membuka Real Mode (tetap TERKUNCI); aturan anti-rug Risk Guard tidak berubah.</p></div>';
+  }
+  function lossEq(pctV) {
+    const p = Number(pctV); if (!(p >= 1 && p <= 100)) return "Isi 1–100%";
+    return core.walletBalanceSol != null ? "= " + (core.walletBalanceSol * p / 100).toFixed(4) + " SOL dari saldo " + core.walletBalanceSol.toFixed(4) + " SOL (dibaca read-only)" : p + "% dari total saldo · saldo belum diketahui (wallet tidak dihubungkan di PAPER MODE), jadi tidak ada padanan SOL";
+  }
+  function paperLossEq(pctV) {
+    const p = Number(pctV); if (!(p >= 1 && p <= 100)) return "Isi 1–100%";
+    const e = eng(), dl = e.dailyLoss();
+    return "= " + usd(dl.startEquity * p / 100) + " dari ekuitas total awal hari " + usd(dl.startEquity) + " (kas + posisi di-mark, buku " + bookName(view) + ")";
   }
   function renderHelp() {
-    return '<p class="note">' + esc(STR.mode) + '</p><div class="sec"><h3>STATUS TOKEN</h3><ul class="list">' + META.STATUSES.map(function (s) { return "<li>" + chip(s) + " " + esc(STR.statuses[s]) + "</li>"; }).join("") + '</ul></div><div class="sec"><h3>SKOR</h3><p class="note">' + esc(STR.score) + '</p></div><div class="sec"><h3>TIKET RISK GUARD</h3><p class="note">' + esc(STR.ticket) + "</p></div>";
+    return '<div class="warnbox"><b>Catatan jujur.</b> Studi independen (mis. studi pre-registered arrowalgo, 416 strategi) tidak menemukan filter, timing masuk, atau aturan keluar yang untung SETELAH biaya pada memecoin Solana baru, dan ±90% koin pump.fun yang lulus turun ke <= 20% harga migrasi. Semua profil di sini adalah HYPOTHESIS untuk diuji, bukan janji. Tidak ada win rate yang dijanjikan.</div>' + '<p class="note">' + esc(STR.mode) + '</p><div class="sec"><h3>HIGH-RISK FLIP MODE</h3><p class="note">Lima profil simulasi berjalan paralel dengan buku terpisah. Mengincar potensi naik tinggi berarti risiko tinggi; potensi naik BUKAN ukuran kualitas. Tidak ada target profit harian dan tidak ada jaminan hasil.</p></div><div class="sec"><h3>KATEGORI</h3><ul class="list">' + CATS.map(function (c) { return "<li>" + catChip(c) + " " + esc(STR.categories[c]) + "</li>"; }).join("") + '</ul></div><div class="sec"><h3>STATUS TOKEN</h3><ul class="list">' + META.STATUSES.map(function (s) { return "<li>" + chip(s) + " " + esc(STR.statuses[s]) + "</li>"; }).join("") + '</ul></div><div class="sec"><h3>SKOR</h3><p class="note">' + esc(STR.score) + '</p></div><div class="sec"><h3>TIKET RISK GUARD</h3><p class="note">' + esc(STR.ticket) + "</p></div>";
   }
 
   function download(name, text, type) {
@@ -309,16 +713,50 @@
     if (act === "close") return closeSheet();
     if (act === "back") { sheetStack.pop(); return drawSheet(); }
     if (act === "token") return openSheet("token", b.dataset.mint, !$("sheet-root").hidden);
-    if (act === "filter") { scanFilter = b.dataset.f; return drawSheet(); }
+    if (act === "filter") { scanCat = b.dataset.f; return drawSheet(); }
+    if (act === "start-preset") { const f = $("f-start"); if (f) f.value = b.dataset.v; return toast("Modal awal $" + b.dataset.v + " diisi; tekan Simpan, lalu Reset agar berlaku", ""); }
+    if (act === "buy-open") { mbState = { mint: b.dataset.mint || "", amt: mbState.amt, unit: mbState.unit, busy: false, html: "" }; return openSheet("buy", b.dataset.mint || null, !$("sheet-root").hidden); }
+    if (act === "mb-unit") { mbState.mint = $("mb-mint").value.trim(); mbState.amt = $("mb-amt").value; mbState.unit = b.dataset.u; return drawSheet(); }
+    if (act === "mb-check" || act === "mb-buy") {
+      mbState.mint = $("mb-mint").value.trim(); mbState.amt = $("mb-amt").value; const n = Number(mbState.amt);
+      if (!D3U.isMint(mbState.mint)) { mbState.html = '<p class="err">CA/mint tidak sah.</p>'; return drawSheet(); }
+      const cash = eng("manual").cash(), usdAmt = mbState.unit === "pct" ? cash * n / 100 : n;
+      if (act === "mb-buy" && !(usdAmt >= 1)) { mbState.html = '<p class="err">Jumlah tidak sah (minimal $1).</p>'; return drawSheet(); }
+      mbState.busy = true; mbState.html = '<p class="note">' + (act === "mb-buy" ? "Pra-cek + tiket Risk Guard, lalu menunggu latensi simulasi " + core.settings.latencySec + " dtk…" : "Menganalisis token (6 agen) + Risk Guard…") + "</p>"; drawSheet();
+      try {
+        if (act === "mb-check") { const r = await core.manualPrecheck(mbState.mint, usdAmt || 10); mbState.html = '<ul class="list">' + preRow(mbState.mint, r) + "</ul>"; }
+        else { const r = await core.manualBuy(mbState.mint, mbState.unit === "pct" ? { pct: n } : { usd: n }); mbState.html = r.ok ? '<p class="note"><span class="chip ist-PASS">TERISI (PAPER)</span> ' + esc(r.symbol || "") + " " + usd(r.position.costUsd) + " @ " + price(r.position.fillPrice) + " · tiket " + esc(r.position.ticketId.slice(0, 8)) + "</p>" : '<p class="err">Ditolak:</p>' + reasonList(r.reasons); }
+      } catch (err) { mbState.html = '<p class="err">' + esc(err.message) + "</p>"; }
+      mbState.busy = false; renderHome(); return drawSheet();
+    }
+    if (act === "basket-check") return basketCheck();
+    if (act === "basket-buy") {
+      if (!basket || basket.busy || basket.results) return;
+      basket.busy = true; drawSheet();
+      try { basket.results = await core.basketBuy(basket.mints, basket.pct); } catch (err) { toast("Keranjang gagal: " + err.message, "bad"); }
+      basket.busy = false; renderHome(); return drawSheet();
+    }
+    if (act === "rv-load") { const a2 = $("rv-addr").value.trim(); if (D3RV.isAddr(a2)) core.saveSettings({ real: { watchAddress: a2 } }); return walletLoad(a2); }
+    if (act === "rv-phantom") { const r = await D3RV.phantomAddress(window); if (!r.ok) { rvSet('<p class="err">' + esc(r.error) + "</p>"); return; } $("rv-addr").value = r.address; core.saveSettings({ real: { watchAddress: r.address } }); return walletLoad(r.address); }
+    if (act === "chart-mode") { core.saveSettings({ chartMode: b.dataset.mode }); renderCurve(); renderHome(); if (!$("sheet-root").hidden) drawSheet(); return; }
+    if (act === "nav") return showView(b.dataset.view);
+    if (act === "tab") { tab = b.dataset.tab; return renderList(); }
+    if (act === "chipf") { chipF = chipF === b.dataset.chip ? null : b.dataset.chip; return renderList(); }
+    if (act === "indep-run") { toast("Self-test independensi berjalan di worker…"); await core.runIndependence("manual"); return refreshSheet(); }
+    if (act === "halt-toggle") { if (core.halt) { const r = await core.resumeTrading(); toast(r.ok ? "Trading dilanjutkan" : "Tetap dihentikan: " + (r.reason || "?"), r.ok ? "good" : "bad"); } else core.emergencyPause("Pause darurat oleh pengguna"); return refreshSheet(); }
+    if (act === "agent-stop") { core.stopAgent(b.dataset.agent, !!core.stopped[b.dataset.agent]); return refreshSheet(); }
+    if (act === "key-rotate" || act === "key-revoke") { try { await core.rotateKey(b.dataset.agent, act === "key-revoke"); toast(act === "key-revoke" ? "Kunci dicabut dan diganti" : "Kunci dirotasi", "good"); } catch (e) { toast("Gagal: " + e.message, "bad"); } return refreshSheet(); }
+    if (act === "cfg-approve") { await core.approveConfig("pengguna menyetujui konfigurasi saat ini"); toast("Konfigurasi disetujui; sesi baru dibuat", "good"); return refreshSheet(); }
+    if (act === "view") { view = b.dataset.book; try { localStorage.setItem(VKEY, view); } catch (x) {} eqShown = null; renderHome(); if (!$("sheet-root").hidden) drawSheet(); return; }
     if (act === "run") { core.running ? core.pause() : core.start(); return renderHome(); }
     if (act === "close-pos") {
       b.disabled = true;
-      const r = await core.sell(b.dataset.mint, "manual (pengguna)");
+      const r = await core.sell(b.dataset.mint, "manual (pengguna)", undefined, b.dataset.book, 1);
       if (!r || !r.ok) toast("Gagal menutup: " + ((r && (r.reason || (r.reasons || []).join(", "))) || "?"), "bad");
       return refreshSheet();
     }
     if (act === "reset") {
-      if (resetArmed > Date.now()) { resetArmed = 0; await core.resetPortfolio(); eqShown = null; toast("Portofolio simulasi direset", "good"); renderHome(); return drawSheet(); }
+      if (resetArmed > Date.now()) { resetArmed = 0; await core.resetPortfolio(); eqShown = null; toast("Semua buku simulasi direset", "good"); renderHome(); return drawSheet(); }
       resetArmed = Date.now() + 4000; drawSheet(); setTimeout(function () { if (resetArmed && resetArmed <= Date.now()) { resetArmed = 0; refreshSheet(); } }, 4100); return;
     }
     if (act === "export") {
@@ -329,24 +767,42 @@
     }
     if (act === "verify-log") { const r = await D3DB.verifyChain(); const el = $("chain-res"); if (el) el.textContent = "Rantai log: " + r.ok + " entri valid, " + r.bad + " tidak valid."; return; }
     if (act === "probe") { await core.probe(); return refreshSheet(); }
-    if (act === "save-start") { const v = Number($("f-start").value); if (!(v >= 100 && v <= 1e6)) return toast("Nilai 100 – 1.000.000", "bad"); core.saveSettings({ startBalance: v }); return toast("Disimpan. Berlaku saat reset.", "good"); }
-    if (act === "wallet-connect") { await D3W.connect(); return; }
-    if (act === "wallet-disconnect") { await D3W.disconnect(); return toast("Phantom terputus", "good"); }
-    if (act === "wallet-balance") { await D3W.refreshBalance(); return; }
-    if (act === "save-real") { core.saveSettings({ real: { maxSpendSol: $("r-max").value, perTradeSol: $("r-per").value, slippagePct: $("r-slip").value, dailyLossSol: $("r-loss").value } }); drawSheet(); return toast("Batas disimpan. Real Mode tetap terkunci.", "good"); }
+    if (act === "save-start" || act === "save-paper") {
+      const v = Number($("f-start").value); if (!(v >= 100 && v <= 1e6)) return toast("Modal awal 100 – 1.000.000", "bad");
+      const pe = {}, mu = Number($("f-minusd").value), dl = Number($("f-dloss").value);
+      if (!(mu >= 0 && mu <= 1000)) pe.minTradeUsd = "Min per trade (USD) harus 0–1000";
+      if (!(dl >= 1 && dl <= 100)) pe.dailyLossPct = "Batas rugi harian harus 1–100% dari total saldo";
+      ["minTradeUsd", "dailyLossPct"].forEach(function (k) { const el = $("f-err-" + k); if (el) el.textContent = pe[k] || ""; });
+      if (Object.keys(pe).length) return toast("Tidak disimpan: " + Object.values(pe)[0], "bad");
+      const r = core.saveSettings({ startBalance: v, minTradeUsd: mu, dailyLossPct: dl });
+      return r.ok ? toast("Disimpan. Modal awal berlaku saat reset; min trade & batas rugi berlaku langsung.", "good") : toast("Tidak disimpan: periksa isian", "bad");
+    }
+    if (act === "save-real") {
+      const val = { minPerTradeSol: $("r-min").value, perTradeSol: $("r-per").value, slippagePct: $("r-slip").value, dailyLossPct: $("r-loss").value };
+      const v = core.validateReal(Object.assign({}, core.settings.real, val));
+      ["minPerTradeSol", "perTradeSol", "slippagePct", "dailyLossPct"].forEach(function (k) { const el = $("r-err-" + k); if (el) el.textContent = v.errors[k] || ""; });
+      if (!v.ok) return toast("Batas tidak disimpan: " + Object.values(v.errors)[0], "bad");
+      core.saveSettings({ real: val }); return toast("Batas disimpan. Real Mode tetap terkunci.", "good");
+    }
   });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeSheet(); });
+  document.addEventListener("input", function (e) {
+    const id = e.target && e.target.id;
+    if (id === "q") renderSearch();
+    if (id === "r-loss" && $("r-loss-eq")) $("r-loss-eq").textContent = lossEq(e.target.value);
+    if (id === "f-dloss" && $("f-dloss-eq")) $("f-dloss-eq").textContent = paperLossEq(e.target.value);
+  });
 
   let raf = 0;
   function schedule() { if (raf) return; raf = requestAnimationFrame(function () { raf = 0; renderHome(); renderSteps(); refreshSheet(); }); }
   ["state", "steps", "token", "providers"].forEach(function (ev) { core.on(ev, schedule); });
   core.on("log", function () { if (!$("sheet-root").hidden && sheetStack.length && sheetStack[sheetStack.length - 1].name === "activity") schedule(); });
   core.on("trade", function (t) {
-    if (t.side === "BUY") toast("PAPER BUY " + t.symbol + " " + usd(t.position.costUsd) + " (simulasi)", "good");
-    else toast("PAPER SELL " + t.symbol + " " + usd(t.trade.pnlUsd) + " (" + t.trade.reason + ")", t.trade.pnlUsd >= 0 ? "good" : "bad");
+    const bn = t.book ? " [" + bookName(t.book) + "]" : "";
+    if (t.side === "BUY") toast("PAPER BUY " + t.symbol + " " + usd(t.position.costUsd) + bn + " (simulasi)", "good");
+    else toast((t.side === "PARTIAL" ? "PAPER SELL SEBAGIAN " : "PAPER SELL ") + t.symbol + " " + sgn(t.trade ? t.trade.pnlUsd : t.pnlUsd) + bn + " (" + (t.trade ? t.trade.reason : t.reason) + ")", (t.trade ? t.trade.pnlUsd : t.pnlUsd) >= 0 ? "good" : "bad");
   });
-  setInterval(function () { if (core.ready) renderMeta(); }, 1000);
-  D3W.on("change", function () { renderWalletBtn(); if (!$("sheet-root").hidden && sheetStack.length && sheetStack[sheetStack.length - 1].name === "wallet") drawSheet(); });
+  setInterval(function () { if (core.ready) { renderMeta(); renderChip(); } }, 1000);
 
   /* ---------- Boot ---------- */
   async function boot() {
@@ -356,7 +812,7 @@
     function mark(n, ok, txt) { const li = ul.querySelector('[data-n="' + n + '"]'); if (!li) return; li.className = ok ? "ok" : "bad"; li.querySelector("b").textContent = txt; }
     const t0 = Date.now();
     let initErr = null;
-    const pInit = core.init().then(function () { mark("agents", true, "SIAP"); }).catch(function (e) { initErr = e; mark("agents", false, "GAGAL"); });
+    const pInit = core.init().then(function () { if (core.risk.ready) mark("agents", true, "SIAP"); else mark("agents", false, "RISK GUARD TIDAK TERSEDIA"); }).catch(function (e) { initErr = e; mark("agents", false, "GAGAL"); });
     const pProbe = core.probe(function (r) { mark(r.name, r.ok, r.ok ? r.ms + " ms" : "NOT CONNECTED"); });
     await Promise.all([pInit, pProbe]);
     await new Promise(function (r) { setTimeout(r, Math.max(0, 1200 - (Date.now() - t0))); });
@@ -365,7 +821,9 @@
     setTimeout(function () { $("splash").hidden = true; }, 400);
     if (initErr) { toast("GROK CORE gagal dimulai: " + initErr.message, "bad"); $("core-meta").textContent = "Gagal dimulai: " + initErr.message; return; }
     renderHome(); renderSteps();
-    D3W.init();
+    basket = parseBasket();
+    if (basket) { if (basket.bad.length) toast(basket.bad.length + " alamat di tautan tidak sah dan diabaikan", "bad"); openSheet("basket"); if (core.risk.ready) basketCheck(); }
+    if (!core.risk.ready) toast("Risk Guard TIDAK TERSEDIA: " + core.risk.error + ". Mode terdegradasi.", "bad");
   }
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
     const hadController = !!navigator.serviceWorker.controller;
@@ -376,14 +834,16 @@
   }
   window.D3RS = {
     status: function () { return core.status(); },
+    core: core,
     tryOpen: function (ticket, sig, quote) { return core.engine.open(ticket, sig, quote); },
     tryClose: function (ticket, sig, quote) { return core.engine.close(ticket, sig, quote, "uji"); },
     tickets: function () { return D3DB.all("tickets"); },
-    trades: function () { return D3DB.all("sim_trades"); },
+    trades: function () { return Promise.all(core.books().map(function (b) { return D3DB.all("sim_trades_" + b); })).then(function (a) { return [].concat.apply([], a); }); },
     verifyLog: function () { return D3DB.verifyChain(); },
     independence: function () { return core.independence(); },
     selfTest: function () { return core.selfTest(); },
-    wallet: function () { return D3W.state(); },
+    openSheet: function (n, a) { openSheet(n, a); },
+    setView: function (b) { view = b; renderHome(); },
   };
   boot();
 })();

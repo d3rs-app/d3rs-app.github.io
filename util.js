@@ -36,5 +36,19 @@
   /* Alamat Solana: base58, 32-44 karakter. Dipakai untuk menolak input aneh dari provider. */
   const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
   function isMint(s) { return typeof s === "string" && MINT_RE.test(s); }
-  root.D3U = { canon: canon, sha256: sha256, num: num, uuid: uuid, b64: b64, unb64: unb64, isMint: isMint };
+  /* Logo token: hanya https dari host CDN yang diizinkan CSP (img-src). Selain itu dianggap TIDAK ADA (tidak dikarang). */
+  const IMG_HOSTS = { "cdn.dexscreener.com": 1, "static.datapi.jup.ag": 1 };
+  function safeImgUrl(u) {
+    if (typeof u !== "string" || u.length < 12 || u.length > 400 || /[\s"'<>\\]/.test(u)) return null;
+    let x; try { x = new URL(u); } catch (e) { return null; }
+    if (x.protocol !== "https:" || x.username || x.password || x.port || !IMG_HOSTS[x.hostname]) return null;
+    return x.href;
+  }
+  /* Inisial untuk lingkaran netral (pengganti logo yang tidak ada / gagal dimuat). */
+  function initials(symbol, mint) {
+    const s = String(symbol || "").replace(/[^A-Za-z0-9]/g, "");
+    if (s) return s.slice(0, 2).toUpperCase();
+    return String(mint || "?").slice(0, 2).toUpperCase();
+  }
+  root.D3U = { safeImgUrl: safeImgUrl, initials: initials, IMG_HOSTS: IMG_HOSTS, canon: canon, sha256: sha256, num: num, uuid: uuid, b64: b64, unb64: unb64, isMint: isMint };
 })(typeof self !== "undefined" ? self : globalThis);

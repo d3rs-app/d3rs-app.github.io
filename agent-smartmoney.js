@@ -5,7 +5,7 @@
   async function analyze(p) {
     const mint = p.mint, fetches = [];
     if (!D3U.isMint(mint)) throw new Error("mint tidak sah");
-    const r = await D3N.get("rugcheck", "/v1/tokens/" + mint + "/report");
+    const r = p.rcReport && typeof p.rcReport.ok === "boolean" ? p.rcReport : await D3N.get("rugcheck", "/v1/tokens/" + mint + "/report");
     fetches.push(D3N.logEntry(r));
     const base = { ok: false, mint: mint, holderCount: null, topNonPoolPct: null, top10NonPoolPct: null, insiderPct: null, creatorPct: null, excluded: [], hypotheses: [],
       smartMoney: { status: "UNKNOWN", note: "Butuh indexer wallet berbayar (BLOCKED). Tidak ada data yang dikarang." }, fetch: fetches, errors: [] };

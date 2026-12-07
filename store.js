@@ -2,9 +2,9 @@
    Log sistem berantai hash (setiap entri memuat hash entri sebelumnya). */
 (function (root) {
   "use strict";
-  const NAME = "d3rs", VER = 1;
-  const STORES = { market_data: "mint", agent_reports: "rid", risk_reports: "mint", paper_portfolio: "k", sim_trades: "id", system_logs: "seq", tokens: "mint", tickets: "id" };
-  const CAPS = { market_data: 400, agent_reports: 600, risk_reports: 400, system_logs: 2000, tokens: 600 };
+  const NAME = "d3rs", VER = 4;
+  const STORES = { audit_events: "id", commitments: "id", agent_keys: "id", revocations: "id", config_history: "id", sessions: "id", selftests: "id", replay_inputs: "id", market_data: "mint", agent_reports: "rid", risk_reports: "mint", paper_portfolio: "k", sim_trades: "id", sim_trades_momentum: "id", sim_trades_early: "id", sim_trades_breakout: "id", sim_trades_volflip: "id", sim_trades_rotation: "id", sim_trades_manual: "id", sim_trades_control: "id", logos: "mint", system_logs: "seq", tokens: "mint", tickets: "id" };
+  const CAPS = { commitments: 1500, replay_inputs: 250, market_data: 400, agent_reports: 600, risk_reports: 400, system_logs: 2000, tokens: 600 };
   let db = null, head = "0", seq = 0;
   function req2p(r) { return new Promise(function (res, rej) { r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
   async function open() {
