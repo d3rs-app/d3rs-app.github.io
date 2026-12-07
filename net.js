@@ -15,23 +15,28 @@
   const stamps = {};
   const blockedUntil = {};
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  async function slot(p) {
-    const cfg = PROVIDERS[p];
+  /* v0.5.2: antrean laju punya BATAS TUNGGU. Sebelumnya slot() bisa menunggu tanpa batas (jendela 60 dtk / blockedUntil) sehingga pra-cek keranjang menggantung selamanya. */
+  const SLOT_MAX_WAIT_MS = 8000;
+  async function slot(p, maxWaitMs) {
+    const cfg = PROVIDERS[p], t0 = Date.now(), lim = maxWaitMs != null ? maxWaitMs : SLOT_MAX_WAIT_MS;
     const arr = stamps[p] || (stamps[p] = []);
     for (;;) {
       const t = Date.now();
-      if (blockedUntil[p] && t < blockedUntil[p]) { await sleep(blockedUntil[p] - t + 20); continue; }
+      const left = lim - (t - t0);
+      if (left <= 0) return false;
+      if (blockedUntil[p] && t < blockedUntil[p]) { await sleep(Math.min(blockedUntil[p] - t + 20, left)); continue; }
       while (arr.length && t - arr[0] > 60000) arr.shift();
-      if (arr.length < cfg.perMin) { arr.push(t); return; }
-      await sleep(60000 - (t - arr[0]) + 30);
+      if (arr.length < cfg.perMin) { arr.push(t); return true; }
+      await sleep(Math.min(60000 - (t - arr[0]) + 30, left));
     }
   }
   async function attempt(p, path, opts) {
     const cfg = PROVIDERS[p];
     if (!cfg) throw new Error("provider tidak terdaftar: " + p);
     if (typeof path !== "string" || path.charAt(0) !== "/") throw new Error("path tidak sah");
-    await slot(p);
+    const got = await slot(p, opts && opts.maxQueueMs);
     const url = cfg.base + path;
+    if (!got) return { provider: p, url: url, fetchedAt: Date.now(), ok: false, status: 0, ms: 0, data: null, error: "batas laju lokal " + p + ": antrean > " + SLOT_MAX_WAIT_MS / 1000 + " dtk (tidak menunggu lebih lama)", rateLimited: true, attempts: 1 };
     const started = Date.now();
     const ctl = new AbortController();
     const timer = setTimeout(function () { ctl.abort(); }, (opts && opts.timeout) || 12000);

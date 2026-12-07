@@ -1,4 +1,4 @@
-/* D3RS v0.5.1 - Umpan pump.fun via PumpPortal (WebSocket data publik, tanpa kunci API, tanpa CORS).
+/* D3RS v0.5.2 - Umpan pump.fun via PumpPortal (WebSocket data publik, tanpa kunci API, tanpa CORS).
    Hanya MEMBACA: token baru (create) dan kelulusan ke AMM (migrate). Feed transaksi per token (subscribeTokenTrade) TIDAK dipakai: PumpPortal mensyaratkan kunci API berdana >= 0.02 SOL. Tidak ada tx, tanda tangan, atau kunci.
    Jujur: koneksi gagal -> status TIDAK TERSEDIA + alasan nyata; tidak ada data buatan. Bukan API resmi pump.fun
    (API resmi memblokir CORS dari situs statis) - ini layanan pihak ketiga yang bisa berubah/berhenti kapan saja. */

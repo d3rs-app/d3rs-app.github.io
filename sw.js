@@ -1,7 +1,7 @@
 /* D3RS service worker. Caches this app's own files only.
    Scope is the directory that contains sw.js, so a copy served from
    any path still caches that copy and not the rest of the host. */
-const CACHE = "d3rs-shell-v0.5.1";
+const CACHE = "d3rs-shell-v0.5.2";
 
 function here(path) {
   return new URL(path, self.location);

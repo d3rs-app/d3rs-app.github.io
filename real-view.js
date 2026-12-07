@@ -1,4 +1,4 @@
-/* D3RS Real Mode — PENAMPIL HANYA-BACA dompet autopilot (v0.5.1).
+/* D3RS Real Mode — PENAMPIL HANYA-BACA dompet autopilot (v0.5.2).
    - Membaca saldo SOL, akun token, dan riwayat tanda tangan transaksi dari RPC publik BERDASARKAN ALAMAT (tanpa kunci, tanpa koneksi wallet).
    - "Hubungkan Phantom (lihat saja)" hanya meminta ALAMAT PUBLIK lewat window.phantom.solana.connect() atas ketukan pengguna.
      Modul ini TIDAK PERNAH memanggil signTransaction / signAllTransactions / signMessage / signAndSendTransaction.
@@ -38,8 +38,8 @@
     try { const r = await p.connect(); const pk = r && r.publicKey ? String(r.publicKey.toString()) : null; if (!isAddr(pk)) return { ok: false, error: "alamat dari Phantom tidak sah" }; return { ok: true, address: pk }; }
     catch (e) { return { ok: false, error: "Koneksi ditolak/dibatalkan: " + (e && e.message || e) }; }
   }
-  function canTradeInApp() { return false; }   // REAL_LOCKED: selalu false di v0.5.1
-  /* Konstanta kebijakan autopilot SISI-BOT (v0.5.1). Hanya informasi/tampilan: PWA tidak menegakkan apa pun dan tidak bisa berdagang. Lihat SECURITY-AUDIT-REAL-v050.md bagian 3. */
+  function canTradeInApp() { return false; }   // REAL_LOCKED: selalu false di v0.5.2
+  /* Konstanta kebijakan autopilot SISI-BOT (v0.5.2). Hanya informasi/tampilan: PWA tidak menegakkan apa pun dan tidak bisa berdagang. Lihat SECURITY-AUDIT-REAL-v050.md bagian 3. */
   const AUTOPILOT = Object.freeze({
     dailyLossPct: 20, dailyLossRange: [1, 100],            // batas rugi harian default 20% (pengguna boleh 1–100%)
     minPerTradeSol: 0.01, maxPerTradeSol: 0.05, maxSlippagePct: 3,

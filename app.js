@@ -1,4 +1,4 @@
-/* D3RS v0.5.1 UI: satu layar + bottom sheet. PAPER MODE (HIGH-RISK FLIP, simulasi). Tidak ada kode wallet; Phantom tidak dimuat/dihubungkan. */
+/* D3RS v0.5.2 UI: satu layar + bottom sheet. PAPER MODE (HIGH-RISK FLIP, simulasi). Tidak ada kode wallet; Phantom tidak dimuat/dihubungkan. */
 (function () {
   "use strict";
   const DUMMY = {};
@@ -123,6 +123,8 @@
     $("st-skip-s").textContent = (dc["AVOID"] || 0) + " avoid";
     $("q-scan").textContent = String(core.tokens.size);
     let open = 0; core.books().forEach(function (b) { open += Object.keys(eng(b).state.positions).length; });
+    const ob = core.books().filter(function (b) { return b !== view && Object.keys(eng(b).state.positions).length; });
+    if (!Object.keys(eng(view).state.positions).length && ob.length) { $("eq-note").textContent += " · Posisi terbuka ada di buku lain: " + ob.map(function (b) { return bookName(b) + " (" + Object.keys(eng(b).state.positions).length + ")"; }).join(", ") + " — angka di atas hanya buku " + bookName(view); }
     $("q-pos").textContent = String(open);
     const cr = D3M.candles(e.state.curve);
     $("chart-dd").textContent = "Max DD " + (st.maxDrawdownPct == null ? "—" : st.maxDrawdownPct.toFixed(2) + "%") + (chartMode() === "candle" && cr.candles.length ? " · candle " + bucketLabel(cr.bucketMs) + " · " + cr.candles.length : chartMode() === "line" ? " · garis" : "");
@@ -290,6 +292,14 @@
   function mcOf(mint) { const t = core.tokens.get(mint); const m = t && t.market; return m ? (m.marketCap != null ? m.marketCap : m.fdv) : null; }
   function nameOf(mint, fb) { const t = core.tokens.get(mint); return (t && t.name) || fb || ""; }
   function qtyFmt(q) { if (q == null || !isFinite(q)) return "UNKNOWN"; const a = Math.abs(q); return a >= 1e9 ? (q / 1e9).toFixed(2) + "B" : a >= 1e6 ? (q / 1e6).toFixed(2) + "M" : a >= 1e3 ? (q / 1e3).toFixed(1) + "K" : q.toFixed(a >= 100 ? 0 : 2); }
+  /* v0.5.2: umur harga terakhir per posisi. Gagal/basi (> 30 dtk) = DATA TIDAK TERSEDIA, bukan angka beku. */
+  function markAgeText(p) {
+    if (!p.markAt) return { bad: true, text: "harga terakhir: DATA TIDAK TERSEDIA (belum ada mark)" };
+    const s = Math.round((Date.now() - p.markAt) / 1000);
+    if (p.markOk === false) return { bad: true, text: "harga terakhir: DATA TIDAK TERSEDIA (kuotasi gagal" + (p.markFailWhy ? ": " + p.markFailWhy : p.srcConflict ? ": sumber berbeda" : "") + "; terakhir berhasil " + s + " dtk lalu)" };
+    if (s > 30) return { bad: true, text: "harga terakhir diperbarui " + s + " dtk lalu (BASI)" };
+    return { bad: false, text: "harga terakhir diperbarui " + s + " dtk lalu" };
+  }
   function liveChip(p) {
     const age = p.markAt ? Date.now() - p.markAt : null;
     if (age == null) return '<span class="chip l-UNKNOWN">DATA UNAVAILABLE</span>';
@@ -307,8 +317,8 @@
     const v = p.qty * p.lastPrice, pl = v + (p.realizedProceeds || 0) - p.costUsd, cost = p.costUsd, pp = cost ? pl / cost * 100 : null;
     return '<li class="pr"><button class="row-btn pr-b" type="button" data-act="token" data-mint="' + esc(p.mint) + '">' + ico(p.mint, p.symbol, true) +
       '<span class="mid"><span class="sym">' + esc(p.symbol) + '<span class="tag b-' + b + '">' + esc(bookName(b)) + "</span>" + (p.manual && b !== "manual" ? '<span class="tag b-manual">MANUAL</span>' : "") + "</span>" + (nameOf(p.mint, p.name) ? '<span class="sub2 nm">' + esc(nameOf(p.mint, p.name)) + "</span>" : "") +
-      '<span class="sub2">' + price(p.fillPrice) + " → " + price(p.lastPrice) + '</span><span class="sub2">' + usd(p.costUsd) + " · " + qtyFmt(p.qty) + " token · MC " + big(mcOf(p.mint)) + '</span><span class="sub2">masuk ' + hhmmss(p.openedAt) + '</span><span class="chips">' + posStatus(p, b) + liveChip(p) + "</span></span>" +
-      '<span class="rr"><b class="' + cls(pl) + '">' + sgn(pl) + '</b><span class="' + cls(pl) + '">' + pct(pp, 1) + '</span><span class="lbl2">belum realisasi' + (p.realizedProceeds ? " + parsial" : "") + "</span></span></button>" +
+      '<span class="sub2">' + price(p.fillPrice) + " → " + price(p.lastPrice) + '</span><span class="sub2">' + usd(p.costUsd) + " · " + qtyFmt(p.qty) + " token · MC " + big(mcOf(p.mint)) + '</span><span class="sub2">masuk ' + hhmmss(p.openedAt) + '</span><span class="chips">' + posStatus(p, b) + liveChip(p) + '</span><span class="sub2' + (markAgeText(p).bad ? " err" : "") + '">' + esc(markAgeText(p).text) + "</span></span>" +
+      (markAgeText(p).bad ? '<span class="rr"><b class="flat">DATA TIDAK TERSEDIA</b><span class="lbl2">P/L tidak dihitung: harga tidak segar</span></span>' : '<span class="rr"><b class="' + cls(pl) + '">' + sgn(pl) + '</b><span class="' + cls(pl) + '">' + pct(pp, 1) + '</span><span class="lbl2">belum realisasi' + (p.realizedProceeds ? " + parsial" : "") + "</span></span>") + "</button>" +
       (withClose ? '<button class="btn sm" type="button" data-act="close-pos" data-mint="' + esc(p.mint) + '" data-book="' + b + '">Tutup (simulasi)</button>' : "") + ext(p.mint, true) + "</li>";
   }
   function closedRow(t, b) {
@@ -402,8 +412,12 @@
   let basket = null;   // { mints, pct, pre: {mint: result}, busy, results }
   function reasonList(rs) { return '<ul class="list">' + (rs || []).map(function (r) { return "<li>" + esc(r) + "</li>"; }).join("") + "</ul>"; }
   function preRow(m, r) {
+    const stx = basket && basket.busy && basket.stage && basket.stage[m];
+    const stageHtml = stx ? '<span class="sub2">' + (stx.stage === "latency" ? "menunggu latensi " + Math.max(0, Math.ceil((stx.until - Date.now()) / 1000)) + " dtk" : stx.stage === "done" ? (basket.part[m] && basket.part[m].ok ? "TERISI" : "tidak dibeli") : "pra-cek + tiket berjalan…") + "</span>" : "";
+    const st = basket && basket.stage && basket.stage[m];
+    if (!r && st && basket.busy && st.stage !== "done") { const left = st.until ? Math.max(0, Math.ceil((st.until - Date.now()) / 1000)) : null; return '<li class="pr"><span class="mid"><span class="sym num">' + esc(m.slice(0, 6) + "…" + m.slice(-4)) + '</span><span class="sub2">' + (st.stage === "latency" ? "menunggu latensi " + left + " dtk" : st.stage === "done" ? "selesai" : "pra-cek + tiket berjalan…") + '</span></span></li>'; }
     if (!r) return '<li class="pr"><span class="mid"><span class="sym num">' + esc(m.slice(0, 6) + "…" + m.slice(-4)) + '</span><span class="sub2">pra-cek berjalan…</span></span></li>';
-    return '<li class="pr"><span class="mid"><span class="sym">' + esc(r.symbol && r.symbol !== "?" ? r.symbol : m.slice(0, 6) + "…") + " " + (r.ok ? '<span class="chip ist-PASS">LOLOS PRA-CEK</span>' : '<span class="chip ist-FAIL">DITOLAK</span>') + '</span><span class="sub2 num">' + esc(m) + '</span><span class="sub2">harga ' + (r.priceUsd != null ? price(r.priceUsd) : "UNKNOWN") + " · likuiditas " + (r.liquidityUsd != null ? big(r.liquidityUsd) : "UNKNOWN") + " · umur " + (r.ageMin != null ? Math.round(r.ageMin) + " mnt" : "UNKNOWN") + (r.category ? " · " + esc(r.category) : "") + (r.sell ? " · rute jual Jupiter " + (r.sell.ok ? "ADA" + (r.sell.impactPct != null ? " (dampak " + r.sell.impactPct.toFixed(2) + "%)" : "") : "TIDAK") : "") + "</span>" + (r.ok ? "" : reasonList(r.reasons)) + "</span></li>";
+    return '<li class="pr"><span class="mid"><span class="sym">' + esc(r.symbol && r.symbol !== "?" ? r.symbol : m.slice(0, 6) + "…") + " " + (r.ok ? '<span class="chip ist-PASS">LOLOS PRA-CEK</span>' : '<span class="chip ist-FAIL">DITOLAK</span>') + '</span><span class="sub2 num">' + esc(m) + '</span><span class="sub2">harga ' + (r.priceUsd != null ? price(r.priceUsd) : "UNKNOWN") + " · likuiditas " + (r.liquidityUsd != null ? big(r.liquidityUsd) : "UNKNOWN") + " · umur " + (r.ageMin != null ? Math.round(r.ageMin) + " mnt" : "UNKNOWN") + (r.category ? " · " + esc(r.category) : "") + (r.sell ? " · rute jual Jupiter " + (r.sell.ok ? "ADA" + (r.sell.impactPct != null ? " (dampak " + r.sell.impactPct.toFixed(2) + "%)" : "") : "TIDAK") : "") + "</span>" + (r.ok ? "" : reasonList(r.reasons)) + stageHtml + "</span></li>";
   }
   function renderBuy(arg) {
     if (arg && arg !== mbState.mint) mbState = { mint: arg, amt: mbState.amt, unit: mbState.unit, busy: false, html: "" };
@@ -426,15 +440,34 @@
     const capUsd = core.manualCapUsd(), overCap = each > capUsd + 1e-9;
     let h = (overCap ? '<div class="warnbox"><b>Peringatan ukuran.</b> ' + basket.pct + "% per token ($" + each.toFixed(2) + ") melebihi batas wajar per token Manual (" + (core.settings.maxPerTokenManualPct || 10) + "% = $" + capUsd.toFixed(2) + "). Diizinkan karena persentase eksplisit di tautan; kecilkan pct bila ragu.</div>" : "") + '<p class="note">Keranjang dari tautan. TIDAK ADA pembelian otomatis: pembelian hanya terjadi setelah Anda mengetuk "Beli semua (PAPER)". Tiap token tetap lewat Risk Guard + tiket bertanda tangan + biaya/latensi yang sama; yang ditolak menampilkan aturan persisnya.</p><dl class="kv"><dt>Per token</dt><dd>' + basket.pct + "% kas Manual ≈ " + usd(each) + " (dari " + usd(cash) + ")</dd><dt>Token</dt><dd>" + basket.mints.length + "</dd></dl>";
     h += '<ul class="list">' + basket.mints.map(function (m) { return preRow(m, basket.pre[m]); }).join("") + "</ul>";
+    const rn = riskNote(); if (rn) h += '<div class="warnbox"><b>' + esc(rn) + '.</b> Tiket tidak bisa diterbitkan; pembelian ditolak sampai Risk Guard pulih.</div>';
+    if (basket.watchdogMsg) h += '<div class="warnbox">' + esc(basket.watchdogMsg) + "</div>";
     if (basket.results) h += '<div class="sec"><h3>HASIL</h3><ul class="list">' + basket.results.results.map(function (r) { return "<li><b>" + esc(r.symbol || r.mint.slice(0, 6)) + "</b> " + (r.ok ? '<span class="chip ist-PASS">TERISI</span> ' + usd(r.position.costUsd) + " @ " + price(r.position.fillPrice) : '<span class="chip ist-FAIL">TIDAK</span>' + reasonList(r.reasons)) + "</li>"; }).join("") + "</ul></div>";
-    h += '<div class="btns"><button class="btn" type="button" data-act="basket-check"' + (basket.busy ? " disabled" : "") + '>Cek ulang</button><button class="btn primary" type="button" data-act="basket-buy"' + (basket.busy || basket.results ? " disabled" : "") + ">" + (basket.busy ? "Memproses… (latensi " + core.settings.latencySec + " dtk)" : basket.results ? "Selesai" : "Beli semua (PAPER)") + "</button></div>";
+    h += '<div class="btns"><button class="btn" type="button" data-act="basket-check"' + (basket.checking ? " disabled" : "") + '>Cek ulang</button><button class="btn primary" type="button" data-act="basket-buy"' + (basket.busy || basket.results ? " disabled" : "") + ">" + (basket.busy ? "Memproses… (" + countdownText() + ")" : basket.results ? "Selesai" : "Beli semua (PAPER)") + "</button></div>";
     return h;
   }
   function cashEach() { const e = eng("manual"); return e ? e.cash() * basket.pct / 100 : 0; }
+  function withT(p, ms, fb) { let tm; return Promise.race([Promise.resolve(p).catch(function (e) { return { ok: false, reasons: ["gagal: " + (e && e.message || e)] }; }), new Promise(function (r) { tm = setTimeout(function () { r(fb); }, ms); })]).then(function (v) { clearTimeout(tm); return v; }); }
+  function riskNote() { const rs = core.riskStatus ? core.riskStatus() : null; return rs && !rs.ready ? "Risk Guard TIDAK TERSEDIA" + (rs.error ? ": " + rs.error : "") : ""; }
   async function basketCheck() {
-    if (!basket || basket.busy) return; basket.busy = true; basket.pre = {}; if (!$("sheet-root").hidden) drawSheet();
-    for (const m of basket.mints) { basket.pre[m] = await core.manualPrecheck(m, cashEach()); if (!$("sheet-root").hidden) drawSheet(); }
-    basket.busy = false; if (!$("sheet-root").hidden) drawSheet();
+    if (!basket || basket.checking) return; basket.checking = true; basket.pre = {}; redraw();
+    const ms = core.settings.precheckTimeoutMs || 25000;
+    await Promise.all(basket.mints.map(async function (m) {   // paralel: satu token macet tidak menahan yang lain
+      const r = await withT(core.manualPrecheck(m, cashEach()), ms + 1000, { mint: m, ok: false, timeout: true, reasons: ["DATA TIDAK TERSEDIA: pra-cek melebihi " + Math.round(ms / 1000) + " dtk (batas waktu)" + (riskNote() ? "; " + riskNote() : "") + " — ditolak"] });
+      basket.pre[m] = r; redraw();
+    }));
+    basket.checking = false; redraw();
+  }
+  function redraw() { if (!$("sheet-root").hidden) drawSheet(); }
+  function startCountdown() {
+    clearInterval(basket.cdTimer);
+    basket.cdTimer = setInterval(function () { if (!basket || !basket.busy) { clearInterval(basket.cdTimer); return; } redraw(); }, 500);
+  }
+  function countdownText() {
+    const now = Date.now(); let best = null;
+    Object.keys(basket.stage || {}).forEach(function (m) { const s = basket.stage[m]; if (s.stage === "latency" && s.until) { const left = Math.max(0, (s.until - now) / 1000); if (best == null || left > best) best = left; } });
+    const el = Math.round((now - basket.buyAt) / 1000);
+    return best != null ? "latensi " + Math.ceil(best) + " dtk" : "berjalan " + el + " dtk";
   }
   function parseBasket() {
     try {
@@ -643,10 +676,21 @@
       '<p class="note">Aturan: pemenang hanya disebut bila SEMUA profil punya ≥ ' + D3M.MIN_SAMPLE + " trade selesai dan dinilai dari expectancy per trade; selisih dalam 2× galat baku ditandai belum signifikan. Tidak ada target profit harian.</p>";
   }
   const ENTRY_LBL = { categories: "Kategori", minScore: "Skor min", minCoverage: "Cakupan data min (%)", minLiquidityUsd: "Likuiditas min ($)", minAgeMin: "Umur min (mnt)", maxAgeMin: "Umur maks (mnt)", minAccel: "Percepatan volume min (x)", minTxnsM5: "Transaksi 5m min", minTxnsH1: "Transaksi 1j min", minBuyRatioM5: "Rasio beli 5m min", minBuyRatioH1: "Rasio beli 1j min", minChangeH1: "Δ1j min (%)", maxChangeH1: "Δ1j maks (%)", minChangeM5: "Δ5m min (%)", minVolatility: "Volatilitas min", maxImpactPct: "Dampak harga maks (%)", maxPriceDiffPct: "Selisih harga DEX–Jupiter maks (%)", maxTopHolderPct: "Holder terbesar maks (%)", maxTop10Pct: "10 holder maks (%)", maxInsiderPct: "Insider maks (%)", requireJupiterPrice: "Wajib harga Jupiter", smartMoney: "Smart money" };
+  /* v0.5.2: kenapa buku tidak masuk: penghitung langsung (dicek · lolos filter · dilewati gerbang ukuran) + alasan terbanyak + peringatan modal < minimum. */
+  function gateBox(b) {
+    const e = eng(b); if (!e) return "";
+    const sc = e.state.screen || { seen: 0, passed: 0 }, gk = e.state.gateSkip || { n: 0, byReason: {} };
+    const top = Object.keys(gk.byReason).sort(function (x, y) { return gk.byReason[y] - gk.byReason[x]; })[0];
+    const minE = core.minEntryUsdFor(b), eq = e.equity(), si = core.solUsdInfo();
+    let h = '<p class="note gate">Dicek ' + sc.seen + " · lolos filter " + sc.passed + " · dilewati gerbang ukuran/kas " + gk.n + (top ? " · alasan terbanyak: " + esc(top) + " (" + gk.byReason[top] + "×)" : "") + "</p>";
+    if (b !== "manual" && minE == null) h += '<div class="warnbox">Harga SOL tidak tersedia: minimum entri (0,10 SOL) tidak bisa dikonversi — entri otomatis dilewati.</div>';
+    else if (b !== "manual" && minE > 0 && eq + 1e-9 < minE) h += '<div class="warnbox"><b>Modal tidak cukup untuk minimum entri.</b> Ekuitas buku ' + usd(eq) + " < minimum " + usd(minE) + (b === "extreme" ? " (EXTREME MODE)" : " (0,10 SOL × harga SOL " + (si.priceUsd ? "$" + si.priceUsd.toFixed(2) + " " + si.label : "?") + ")") + ". Tidak ada entri sampai modal ditambah (reset dengan modal lebih besar).</div>";
+    return h;
+  }
   function renderStrategy() {
     return '<div class="warnbox"><b>Catatan jujur.</b> Studi independen (mis. studi pre-registered arrowalgo, 416 strategi) tidak menemukan filter, timing masuk, atau aturan keluar yang untung SETELAH biaya pada memecoin Solana baru, dan ±90% koin pump.fun yang lulus turun ke <= 20% harga migrasi. Semua profil di sini adalah HYPOTHESIS untuk diuji, bukan janji. Tidak ada win rate yang dijanjikan.</div>' + '<p class="note">Filter profil hanya MENAMBAH syarat di atas Risk Guard (R1–R12, veto, tiket sekali pakai) dan tidak pernah melonggarkannya. Kategori AVOID tidak dibeli profil mana pun. Data yang hilang pada filter aktif = ditolak. Smart money tidak tersambung = filter tidak aktif (UNKNOWN), tidak dikarang.</p>' + PR.ORDER.map(function (b) {
       const p = PR.PRESETS[b], en = p.engine, f = function (x) { return x == null ? "—" : Math.round(x * 100) + "%"; };
-      return '<div class="bookbox"><h4><span class="tag b-' + b + '">' + esc(p.short) + "</span> " + esc(p.name) + '</h4><p class="note">' + esc(p.desc) + '</p><dl class="kv"><dt>Ukuran posisi</dt><dd>' + f(en.sizePct) + " ekuitas · maks " + en.maxOpen + " posisi" + (en.maxExposurePct ? " · eksposur ≤ " + f(en.maxExposurePct) : "") + "</dd><dt>TP bertahap</dt><dd>" + (en.tpLadder || []).map(function (t) { return "+" + Math.round(t.at * 100) + "% jual " + Math.round(t.sell * 100) + "%"; }).join(" · ") + "</dd><dt>Stop loss</dt><dd>-" + f(en.stopLoss) + "</dd><dt>Trailing</dt><dd>" + f(en.trailPct) + " setelah +" + f(en.trailStart) + "</dd><dt>Time stop</dt><dd>" + en.timeStopMin + " mnt</dd><dt>Batas rugi harian</dt><dd>" + core.settings.dailyLossPct + "% dari total saldo awal hari (global, Pengaturan)</dd>" + (en.cooldownAfterLossMin ? "<dt>Jeda setelah rugi</dt><dd>" + en.cooldownAfterLossMin + " mnt</dd>" : "") + Object.keys(p.entry).map(function (k) { const v = p.entry[k]; return "<dt>" + esc(ENTRY_LBL[k] || k) + "</dt><dd>" + esc(Array.isArray(v) ? v.join(", ") : v === true ? "ya" : String(v)) + "</dd>"; }).join("") + "</dl></div>";
+      return gateBox(b) + '<div class="bookbox"><h4><span class="tag b-' + b + '">' + esc(p.short) + "</span> " + esc(p.name) + '</h4><p class="note">' + esc(p.desc) + '</p><dl class="kv"><dt>Ukuran posisi</dt><dd>' + f(en.sizePct) + " ekuitas · maks " + en.maxOpen + " posisi" + (en.maxExposurePct ? " · eksposur ≤ " + f(en.maxExposurePct) : "") + "</dd><dt>TP bertahap</dt><dd>" + (en.tpLadder || []).map(function (t) { return "+" + Math.round(t.at * 100) + "% jual " + Math.round(t.sell * 100) + "%"; }).join(" · ") + "</dd><dt>Stop loss</dt><dd>-" + f(en.stopLoss) + "</dd><dt>Trailing</dt><dd>" + f(en.trailPct) + " setelah +" + f(en.trailStart) + "</dd><dt>Time stop</dt><dd>" + en.timeStopMin + " mnt</dd><dt>Batas rugi harian</dt><dd>" + core.settings.dailyLossPct + "% dari total saldo awal hari (global, Pengaturan)</dd>" + (en.cooldownAfterLossMin ? "<dt>Jeda setelah rugi</dt><dd>" + en.cooldownAfterLossMin + " mnt</dd>" : "") + Object.keys(p.entry).map(function (k) { const v = p.entry[k]; return "<dt>" + esc(ENTRY_LBL[k] || k) + "</dt><dd>" + esc(Array.isArray(v) ? v.join(", ") : v === true ? "ya" : String(v)) + "</dd>"; }).join("") + "</dl></div>";
     }).join("");
   }
   function renderActivity() {
@@ -673,6 +717,9 @@
       '<div class="sec"><h3>PARAMETER GLOBAL</h3><dl class="kv"><dt>Biaya</dt><dd>token pump.fun 1,25% / sisi (+0,45% HANYA bila rute = aplikasi pump.fun; saat ini ' + (s.pumpAppRoute ? 'AKTIF' : 'mati: eksekusi lewat Phantom/Jupiter') + '); DEX lain 1,0% / sisi; prioritas $0,15 / tx (HYPOTHESIS)</dd><dt>Slippage</dt><dd>1% (likuiditas >= $30 rb) / 1,5% (tipis) + dampak pool</dd><dt>Latensi & gagal-tx</dt><dd>' + s.latencySec + ' dtk sebelum fill DAN sebelum jual (kuotasi segar, gap-through) · ' + Math.round((s.failProb || 0) * 100) + '% tx gagal = ESTIMATE, belum terkalibrasi (biaya prioritas tetap dibayar; jual yang gagal dicoba lagi tanpa tiket)</dd><dt>Selang mark terpanjang</dt><dd>' + markGapText() + '</dd><dt>Siklus</dt><dd>' + s.cycleSec + " dtk · " + s.perCycle + " token/siklus · paralel " + (s.concurrency || 2) + '</dd></dl><p class="note">Parameter tiap profil: lihat Profil strategi.</p><button class="btn" type="button" data-act="sheet" data-sheet="strategy" data-push="1">Profil strategi ›</button>' +
       '<div class="field"><label for="f-start">Modal virtual awal per profil (berlaku saat reset)</label><input id="f-start" type="number" min="100" max="1000000" step="100" value="' + esc(s.startBalance) + '"></div><div class="btns"><button class="btn sm" type="button" data-act="start-preset" data-v="500">$500</button><button class="btn sm" type="button" data-act="start-preset" data-v="1000">$1.000</button></div>' +
       '<div class="field"><label for="f-minusd">Min per trade (USD)</label><input id="f-minusd" type="number" min="0" max="1000" step="1" value="' + esc(s.minTradeUsd) + '"></div><p class="note">Trade yang ukurannya (dihitung) di bawah nilai ini dilewati; alasan dicatat: "di bawah min per trade".</p><p class="err" id="f-err-minTradeUsd"></p>' +
+      (function () { const si = core.solUsdInfo(), std = core.minEntryUsdFor("momentum"); return '<div class="field"><label for="f-minx">Minimum entri EXTREME MODE (USD)</label><input id="f-minx" type="number" min="0" max="100000" step="10" value="' + esc(s.minEntryExtremeUsd) + '"></div>' +
+      '<div class="field"><label for="f-minsol">Minimum entri profil lain (SOL)</label><input id="f-minsol" type="number" min="0" max="100" step="0.01" value="' + esc(s.minEntrySol) + '"></div>' +
+      '<p class="note">Harga SOL: ' + (si.priceUsd ? "$" + si.priceUsd.toFixed(2) + " (" + si.label + ")" : "DATA TIDAK TERSEDIA") + " → minimum profil lain ≈ " + (std != null ? "$" + std.toFixed(2) : "UNKNOWN") + ". Ukuran entri = maksimum(ukuran profil, minimum). Bila kas tidak cukup untuk minimum: dilewati dengan alasan (tidak pernah diperkecil di bawah minimum). Buku Manual tidak memakai minimum ini.</p>"; })() +
       '<div class="field"><label for="f-dloss">Batas rugi harian (% dari total saldo)</label><input id="f-dloss" type="number" min="1" max="100" step="1" value="' + esc(s.dailyLossPct) + '"></div><p class="note" id="f-dloss-eq">' + paperLossEq(s.dailyLossPct) + '</p><p class="err" id="f-err-dailyLossPct"></p>' +
       '<p class="note">Rugi = realisasi + belum realisasi dibanding ekuitas total (kas + posisi di-mark) saat tengah malam lokal. Bila tercapai: status DAILY LOSS LIMIT HIT, Risk Guard menolak BUY baru sampai hari lokal berikutnya (tidak bisa dilewati, tidak pulih walau harga rebound). Posisi terbuka TIDAK dijual paksa. Aturan anti-rug tidak berubah.</p>' +
       '<div class="btns"><button class="btn" type="button" data-act="save-paper">Simpan</button></div></div>' +
@@ -683,7 +730,7 @@
     const r = core.settings.real;
     return '<div class="sec"><h3>PHANTOM</h3><div class="lockbox"><b>Trading PAPER · Phantom hanya-lihat (tanpa tanda tangan)</b><p class="note">' + esc(STR.wallet) + '</p></div></div><div class="warnbox">' + esc(STR.real) + "</div>" +
       '<div class="sec"><h3>DOMPET AUTOPILOT (HANYA-BACA)</h3><p class="note">Eksekusi nyata dijalankan oleh bot di sisi server lewat Phantom MCP pada dompet flip khusus, BUKAN oleh aplikasi ini, dan hanya setelah audit disetujui pemilik. Di sini Anda hanya MELIHAT saldo, posisi dan riwayat dompet itu dari RPC publik berdasarkan alamat. Aplikasi ini tidak pernah meminta tanda tangan dan tidak menyimpan kunci/seed.</p><div class="field"><label for="rv-addr">Alamat dompet</label><input id="rv-addr" type="text" autocomplete="off" spellcheck="false" value="' + esc(r.watchAddress || D3RV.DEFAULT_WATCH) + '" placeholder="alamat publik Solana"></div><div class="btns"><button class="btn" type="button" data-act="rv-load">Muat (hanya-baca)</button><button class="btn" type="button" data-act="rv-phantom">Hubungkan Phantom (lihat saja)</button></div><div id="rv-out">' + rvHtml + '</div><p class="note"><b>Tarik dana:</b> buka aplikasi Phantom Anda dan kirim dari sana (<a class="ext2" href="https://phantom.com/" target="_blank" rel="noopener noreferrer">phantom.com ↗</a>). Aplikasi ini tidak bisa memindahkan dana.</p><p class="note">Trading Real Mode di aplikasi: <b>TERKUNCI</b>.</p><p class="note">Kebijakan autopilot sisi-bot (informasi, bukan kontrol di aplikasi): batas rugi harian default <b>' + D3RV.AUTOPILOT.dailyLossPct + '%</b> (rentang 1–100%); promosi fase-1 butuh <b>≥ ' + D3RV.AUTOPILOT.phase1.minPaperTrades + ' trade PAPER</b> dan mengalahkan buku Control; saklar-mati: berkas bendera di box + ketik <b>STOP</b> di chat.</p></div>' +
-      '<div class="sec"><h3>RENCANA MULTI-WALLET (TERKUNCI, tidak aktif di v0.5.1)</h3><p class="note">Koneksi wallet TERKUNCI. Desain Real Mode nanti memakai Solana Wallet Standard (satu antarmuka untuk Phantom, Solflare, Backpack, dll.) dengan sambung manual oleh pengguna, tanpa auto-connect, hanya alamat publik dan baca saldo, setiap transaksi disetujui di wallet. Tidak ada kode koneksi wallet yang dimuat di versi ini.</p></div>' +
+      '<div class="sec"><h3>RENCANA MULTI-WALLET (TERKUNCI, tidak aktif di v0.5.2)</h3><p class="note">Koneksi wallet TERKUNCI. Desain Real Mode nanti memakai Solana Wallet Standard (satu antarmuka untuk Phantom, Solflare, Backpack, dll.) dengan sambung manual oleh pengguna, tanpa auto-connect, hanya alamat publik dan baca saldo, setiap transaksi disetujui di wallet. Tidak ada kode koneksi wallet yang dimuat di versi ini.</p></div>' +
       '<div class="sec"><h3>BATAS REAL MODE (disimpan, belum aktif)</h3>' +
       '<div class="field"><label for="r-min">Min per trade (SOL)</label><input id="r-min" type="number" min="0" step="0.001" value="' + esc(r.minPerTradeSol) + '"></div><p class="err" id="r-err-minPerTradeSol"></p>' +
       '<div class="field"><label for="r-per">Maks per trade (SOL)</label><input id="r-per" type="number" min="0" step="0.01" value="' + esc(r.perTradeSol) + '"></div><p class="err" id="r-err-perTradeSol"></p>' +
@@ -738,9 +785,17 @@
     if (act === "basket-check") return basketCheck();
     if (act === "basket-buy") {
       if (!basket || basket.busy || basket.results) return;
-      basket.busy = true; drawSheet();
-      try { basket.results = await core.basketBuy(basket.mints, basket.pct); } catch (err) { toast("Keranjang gagal: " + err.message, "bad"); }
-      basket.busy = false; renderHome(); return drawSheet();
+      basket.busy = true; basket.buyAt = Date.now(); basket.stage = {}; basket.part = {}; basket.watchdogMsg = null; drawSheet(); startCountdown();
+      const wd = core.settings.basketWatchdogMs || 45000;
+      const hooks = { onToken: function (m, stage, data) { basket.stage[m] = { stage: stage, until: data && data.until }; if (stage === "done") basket.part[m] = data; redraw(); } };
+      const watchdog = new Promise(function (r) { setTimeout(function () { r({ __wd: true }); }, wd); });
+      let res;
+      try { res = await Promise.race([core.basketBuy(basket.mints, basket.pct, hooks), watchdog]); } catch (err) { res = { error: err.message }; }
+      if (res && res.__wd) {   // watchdog: sheet tidak boleh tinggal di "Memproses" > ~45 dtk; tampilkan hasil per token yang sudah ada
+        basket.watchdogMsg = "Watchdog " + Math.round(wd / 1000) + " dtk: proses dihentikan menunggu. Hasil per token di bawah; token tanpa hasil = belum selesai (cek Posisi sebelum membeli lagi).";
+        res = { pct: basket.pct, results: basket.mints.map(function (m) { return basket.part[m] || { mint: m, ok: false, reasons: ["belum selesai setelah " + Math.round(wd / 1000) + " dtk (watchdog)" + (riskNote() ? "; " + riskNote() : "")] }; }) };
+      } else if (res && res.error) { res = { pct: basket.pct, results: basket.mints.map(function (m) { return { mint: m, ok: false, reasons: ["gagal: " + res.error] }; }) }; }
+      basket.results = res; basket.busy = false; clearInterval(basket.cdTimer); renderHome(); return drawSheet();
     }
     if (act === "rv-load") { const a2 = $("rv-addr").value.trim(); if (D3RV.isAddr(a2)) core.saveSettings({ real: { watchAddress: a2 } }); return walletLoad(a2); }
     if (act === "rv-phantom") { const r = await D3RV.phantomAddress(window); if (!r.ok) { rvSet('<p class="err">' + esc(r.error) + "</p>"); return; } $("rv-addr").value = r.address; core.saveSettings({ real: { watchAddress: r.address } }); return walletLoad(r.address); }
@@ -780,7 +835,10 @@
       if (!(dl >= 1 && dl <= 100)) pe.dailyLossPct = "Batas rugi harian harus 1–100% dari total saldo";
       ["minTradeUsd", "dailyLossPct"].forEach(function (k) { const el = $("f-err-" + k); if (el) el.textContent = pe[k] || ""; });
       if (Object.keys(pe).length) return toast("Tidak disimpan: " + Object.values(pe)[0], "bad");
-      const r = core.saveSettings({ startBalance: v, minTradeUsd: mu, dailyLossPct: dl });
+      const mx = $("f-minx") ? Number($("f-minx").value) : core.settings.minEntryExtremeUsd, ms = $("f-minsol") ? Number($("f-minsol").value) : core.settings.minEntrySol;
+      if (!(mx >= 0 && mx <= 100000)) return toast("Minimum entri EXTREME (USD) harus 0–100000", "bad");
+      if (!(ms >= 0 && ms <= 100)) return toast("Minimum entri profil lain (SOL) harus 0–100", "bad");
+      const r = core.saveSettings({ startBalance: v, minTradeUsd: mu, dailyLossPct: dl, minEntryExtremeUsd: mx, minEntrySol: ms }); core.applyMinEntries();
       return r.ok ? toast("Disimpan. Modal awal berlaku saat reset; min trade & batas rugi berlaku langsung.", "good") : toast("Tidak disimpan: periksa isian", "bad");
     }
     if (act === "save-real") {
@@ -809,6 +867,11 @@
     else toast((t.side === "PARTIAL" ? "PAPER SELL SEBAGIAN " : "PAPER SELL ") + t.symbol + " " + sgn(t.trade ? t.trade.pnlUsd : t.pnlUsd) + bn + " (" + (t.trade ? t.trade.reason : t.reason) + ")", (t.trade ? t.trade.pnlUsd : t.pnlUsd) >= 0 ? "good" : "bad");
   });
   setInterval(function () { if (core.ready) { renderMeta(); renderChip(); } }, 1000);
+  /* v0.5.2: iOS Safari PWA setelah kembali dari background: timer bisa tertahan. Saat halaman terlihat lagi / pageshow / fokus: mark posisi segera + gambar ulang. Juga jam cadangan bila requestAnimationFrame tertahan. */
+  function wakeMarks() { if (!core.ready) return; raf = 0; if (core.hasOpenPositions()) core.markPositions({ fast: true }).catch(function () {}); renderHome(); renderSteps(); if (!$("sheet-root").hidden) drawSheet(); }
+  document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") wakeMarks(); });
+  window.addEventListener("pageshow", wakeMarks); window.addEventListener("focus", wakeMarks);
+  setInterval(function () { if (core.ready && core.hasOpenPositions() && Date.now() - (core.lastMarkDoneAt || 0) > 20000) core.markPositions({ fast: true }).catch(function () {}); }, 10000);
 
   /* ---------- Boot ---------- */
   async function boot() {
@@ -828,7 +891,7 @@
     if (initErr) { toast("GROK CORE gagal dimulai: " + initErr.message, "bad"); $("core-meta").textContent = "Gagal dimulai: " + initErr.message; return; }
     renderHome(); renderSteps();
     basket = parseBasket();
-    if (basket) { if (basket.bad.length) toast(basket.bad.length + " alamat di tautan tidak sah dan diabaikan", "bad"); openSheet("basket"); if (core.risk.ready) basketCheck(); }
+    if (basket) { if (basket.bad.length) toast(basket.bad.length + " alamat di tautan tidak sah dan diabaikan", "bad"); openSheet("basket"); basketCheck(); }   // v0.5.2: selalu jalan; bila Risk Guard belum siap, tiap token selesai cepat dengan alasan (tidak menggantung)
     if (!core.risk.ready) toast("Risk Guard TIDAK TERSEDIA: " + core.risk.error + ". Mode terdegradasi.", "bad");
   }
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {

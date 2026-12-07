@@ -108,15 +108,30 @@
     const room = p.maxExposurePct * this.equity() - this.exposure();
     const szc = Math.min(usdOverride != null ? usdOverride : this.equity() * p.sizePct, this.cash(), room);
     if (usdOverride != null && usdOverride > this.cash() + 1e-9) return "kas tidak cukup ($" + this.cash().toFixed(2) + " < $" + usdOverride.toFixed(2) + ")";
-    if (szc < 1) return "kas atau ruang eksposur tidak cukup";
-    if (p.minTradeUsd > 0 && usdOverride == null && szc < p.minTradeUsd) return "di bawah min per trade ($" + szc.toFixed(2) + " < $" + p.minTradeUsd + ")";
+    if (szc < 1 && !(usdOverride == null && this.minEntry() > 0 && !this.minEntryErr())) return "kas atau ruang eksposur tidak cukup";
+    if (usdOverride == null && this.minEntryErr()) return this.minEntryErr();
+    if (p.minTradeUsd > 0 && usdOverride == null && szc < p.minTradeUsd && !(this.minEntry() > 0)) return "di bawah min per trade ($" + szc.toFixed(2) + " < $" + p.minTradeUsd + ")";
     return null;
   };
+  /* v0.5.2: minimum ukuran entri per profil (minEntryUsd, diisi koordinator: EXTREME $100, lainnya 0,10 SOL dalam USD). Ukuran dihitung = max(ukuran profil, minimum). Tidak pernah diperkecil di bawah minimum: bila kas/eksposur tidak cukup => 0 dan canOpen menolak dengan alasan. */
+  P.minEntry = function () { const m = Number(this.params.minEntryUsd); return m > 0 ? m : 0; };
   P.sizeFor = function (usdOverride) {
-    const p = this.params;
+    const p = this.params, minE = this.minEntry();
     if (usdOverride != null) return Math.max(0, Math.min(usdOverride, this.cash(), p.maxExposurePct * this.equity() - this.exposure()));
     const room = p.maxExposurePct * this.equity() - this.exposure();
-    return Math.max(0, Math.min(this.equity() * p.sizePct, this.cash(), room));
+    let sz = Math.max(0, Math.min(this.equity() * p.sizePct, this.cash(), room));
+    if (minE > 0 && sz < minE) {
+      const roomMin = this.book === "extreme" ? this.cash() : room;   // EXTREME: minimum $100 > batas eksposur 0,75%; minimum yang menang, dibatasi kas saja
+      sz = minE <= Math.min(this.cash(), roomMin) ? minE : 0;
+    }
+    return sz;
+  };
+  P.minEntryErr = function () {
+    const minE = this.minEntry(); if (!(minE > 0)) return null;
+    const room = this.book === "extreme" ? this.cash() : this.params.maxExposurePct * this.equity() - this.exposure();
+    if (this.cash() + 1e-9 < minE) return "MIN ENTRI: kas $" + this.cash().toFixed(2) + " < minimum $" + minE.toFixed(2) + " — dilewati (tidak diperkecil di bawah minimum)";
+    if (room + 1e-9 < minE) return "MIN ENTRI: ruang eksposur $" + Math.max(0, room).toFixed(2) + " < minimum $" + minE.toFixed(2) + " — dilewati";
+    return null;
   };
   /* Model slippage: dampak pool konstan s/(L/2+s) + slippage dasar. */
   P.impact = function (usd, liq) { if (!(liq > 0)) return 1; return usd / (liq / 2 + usd); };
@@ -132,7 +147,8 @@
     if (err1) return rej(err1);
     if (!(quote.priceUsd > 0) || !(quote.liquidityUsd > 0)) return rej("harga/likuiditas tidak tersedia");
     const size = Math.min(this.sizeFor(opts.sizeUsd), ticket.maxUsd);
-    if (size < 1) return rej("ukuran < $1");
+    if (size < 1) return rej(opts.sizeUsd == null && this.minEntryErr() ? this.minEntryErr() : "ukuran < $1");
+    if (opts.sizeUsd == null && this.minEntry() > 0 && size + 1e-9 < this.minEntry()) return rej("MIN ENTRI: ukuran $" + size.toFixed(2) + " < minimum $" + this.minEntry().toFixed(2) + " (batas tiket $" + ticket.maxUsd + ") — dilewati, tidak diperkecil");
     if (p.minTradeUsd > 0 && opts.sizeUsd == null && size < p.minTradeUsd) return rej("di bawah min per trade ($" + size.toFixed(2) + " < $" + p.minTradeUsd + ")");
     await this.markUsed(ticket, "open", sig);
     if (p.failProb > 0 && this.failRoll(ticket.id, "BUY") < p.failProb) {
@@ -236,6 +252,7 @@
       if (q && q.priceUsd > 0) { pos.lastPrice = q.priceUsd; pos.peakPrice = Math.max(pos.peakPrice, q.priceUsd); pos.markAt = now; pos.markSource = q.source || "DexScreener (mid)"; pos.noQuote = 0; }
       else if (!skipNQ) pos.noQuote = (pos.noQuote || 0) + 1;
       if (q && q.liquidityUsd != null) pos.lastLiq = q.liquidityUsd;
+      pos.markOk = !!(q && q.priceUsd > 0);   // v0.5.2: hasil mark TERAKHIR untuk posisi ini (false = kuotasi gagal / sumber berbeda)
       const base = pos.fillPrice > 0 ? pos.fillPrice : pos.midAtEntry;   // v0.5.1 (QA B3): semua ambang diukur dari HARGA FILL (sudah termasuk dampak + slippage), bukan mid
       const ch = pos.lastPrice / base - 1;
       const liqRatio = pos.entryLiq > 0 && pos.lastLiq != null ? pos.lastLiq / pos.entryLiq : null;
