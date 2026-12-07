@@ -5,8 +5,8 @@
   "use strict";
   const DEFAULTS = {
     startBalance: 1000, sizePct: 0.05, maxOpen: 5, maxExposurePct: 0.5,
-    /* Model biaya (v0.5.0, HYPOTHESIS dari review strategi): pump.fun 1,25%/sisi (+0,45% biaya app) untuk token pump, DEX lain 1,0% (konservatif, belum diverifikasi), slippage dasar 1% (likuiditas >= $30 rb) / 1,5% (tipis), biaya prioritas $0,15/tx. feePct non-null = override manual. */
-    feePct: null, feePump: 0.0125, platformFeePct: 0.0045, feeDex: 0.01, priorityUsd: 0.15, baseSlip: 0.01, thinSlip: 0.015, thinLiqUsd: 30000,
+    /* Model biaya (v0.5.0, HYPOTHESIS dari review strategi): pump.fun 1,25%/sisi (+0,45% biaya app HANYA bila rute = aplikasi pump.fun; default MATI karena eksekusi lewat Phantom/Jupiter) untuk token pump, DEX lain 1,0% (konservatif, belum diverifikasi), slippage dasar 1% (likuiditas >= $30 rb) / 1,5% (tipis), biaya prioritas $0,15/tx. feePct non-null = override manual. */
+    feePct: null, feePump: 0.0125, platformFeePct: 0.0045, pumpAppRoute: false, feeDex: 0.01, priorityUsd: 0.15, baseSlip: 0.01, thinSlip: 0.015, thinLiqUsd: 30000,
     failProb: 0, latencySec: 0, maxQuoteAgeMs: 30000, maxSourceGapPct: 20,
     rugNoQuoteMarks: 3, rugHaircut: 0.5, deadLiqUsd: 500, deadPriceFrac: 0.10, liqExit: null, tpNeedLiqPct: 0.7, trailAfterTier: false, noProgress: null, streakPause: null,
     takeProfit: 0.40, stopLoss: 0.25, trailStart: 0.20, trailPct: 0.20,
@@ -33,7 +33,7 @@
   const P = PaperEngine.prototype;
   P.setPublicKey = function (k) { this.publicKey = k; };
   P.isPump = function (q) { return !!(q && (q.pump || /pump$/.test(q.mint || ""))); };
-  P.feeRate = function (q) { const p = this.params; if (p.feePct != null) return p.feePct; return this.isPump(q) ? p.feePump + p.platformFeePct : p.feeDex; };
+  P.feeRate = function (q) { const p = this.params; if (p.feePct != null) return p.feePct; return this.isPump(q) ? p.feePump + (p.pumpAppRoute || (q && q.appRoute) ? p.platformFeePct : 0) : p.feeDex; };
   P.slipFor = function (liq) { const p = this.params; return liq != null && liq < p.thinLiqUsd ? Math.max(p.thinSlip, p.baseSlip) : p.baseSlip; };
   /* Peluang gagal-transaksi DETERMINISTIK dari id tiket (bisa direplay, tanpa Math.random). */
   P.failRoll = function (id, side) { const s = String(id) + ":" + side; let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h / 4294967296; };
@@ -153,17 +153,24 @@
     return { ok: true, position: pos };
   };
   /* Tutup posisi. fraction < 1 = jual sebagian (tangga TP): tiket SELL harus memuat fraction yang sama (terikat tanda tangan). */
+  /* KELUAR (v0.5.1): Risk Guard hanya menjaga ENTRI. Keluar tidak butuh tiket baru (agar posisi tidak terjebak saat Risk Guard mati) dan memakai id order lokal deterministik; gagal-tx jual dicoba lagi tanpa tiket. */
+  P.exit = function (quote, reason, fraction, tiers) {
+    const pos = this.state.positions[quote && quote.mint];
+    const n = pos ? (pos.exitTry = (pos.exitTry || 0) + 1) : 0;
+    return this.close({ id: "exit:" + (pos ? pos.id : "none") + ":" + n, fraction: fraction == null ? 1 : fraction, exitOrder: true }, null, quote, reason, fraction, tiers);
+  };
   P.close = async function (ticket, sig, quote, reason, fraction, tiers) {
     const mint = quote && quote.mint;
-    const err0 = await this._checkTicket(ticket, sig, "SELL", mint);
-    if (err0) { this.state.rejects++; return { ok: false, reason: err0 }; }
+    const xo = !!(ticket && ticket.exitOrder);
+    const markUsed = xo ? async function () {} : this.markUsed.bind(this);
+    if (!xo) { const err0 = await this._checkTicket(ticket, sig, "SELL", mint); if (err0) { this.state.rejects++; return { ok: false, reason: err0 }; } }
     const pos = this.state.positions[mint];
-    if (!pos) { await this.markUsed(ticket, "rejected", sig); return { ok: false, reason: "tidak ada posisi" }; }
+    if (!pos) { await markUsed(ticket, "rejected", sig); return { ok: false, reason: "tidak ada posisi" }; }
     const fr = fraction == null ? 1 : fraction;
-    if (!(fr > 0 && fr <= 1)) { await this.markUsed(ticket, "rejected", sig); return { ok: false, reason: "fraksi jual tidak sah" }; }
+    if (!(fr > 0 && fr <= 1)) { await markUsed(ticket, "rejected", sig); return { ok: false, reason: "fraksi jual tidak sah" }; }
     const tf = ticket.fraction == null ? 1 : ticket.fraction;
-    if (Math.abs(tf - fr) > 1e-9) { await this.markUsed(ticket, "rejected", sig); return { ok: false, reason: "fraksi tiket tidak cocok" }; }
-    await this.markUsed(ticket, fr < 1 ? "partial" : "close", sig);
+    if (Math.abs(tf - fr) > 1e-9) { await markUsed(ticket, "rejected", sig); return { ok: false, reason: "fraksi tiket tidak cocok" }; }
+    await markUsed(ticket, fr < 1 ? "partial" : "close", sig);
     this._rollDay();
     const p = this.params;
     const rug = !!(quote.rugged || /^RUGGED/.test(String(reason || "")));
@@ -172,7 +179,7 @@
     if (rug && price > 0) price = price * (1 - p.rugHaircut);
     const liq = quote.liquidityUsd != null ? quote.liquidityUsd : (rug ? 0 : (pos.lastLiq > 0 ? pos.lastLiq * 0.5 : 0));   // tanpa data likuiditas: pakai likuiditas terakhir dengan haircut 50% (bukan $0)
     if (!rug && p.failProb > 0 && this.failRoll(ticket.id, "SELL") < p.failProb) {
-      this._feeOnly(ticket.id, "SELL", mint, pos.symbol); this.snapshot("event");
+      this._feeOnly(ticket.id, "SELL", mint, pos.symbol); this.state.failedSells = (this.state.failedSells || 0) + 1; this.snapshot("event");
       return { ok: false, failed: true, retry: true, reason: "transaksi jual GAGAL (model simulasi): biaya prioritas dibayar, akan dicoba lagi di mark berikutnya" };
     }
     const qtySold = fr >= 1 ? pos.qty : pos.qty * fr;
@@ -218,11 +225,19 @@
     const p = this.params, now = this.now(), exits = [], self = this;
     const ps = this.state.positions;
     Object.keys(ps).forEach(function (m) {
-      const pos = ps[m], q = prices[m];
+      const pos = ps[m]; let q = prices[m], skipNQ = !!(o && o.skipNoQuote);
+      /* v0.5.1 (QA B4): satu sumber harga per posisi. Mark dari sumber lain dipakai hanya bila selisihnya <= batas konflik terhadap harga terakhir; jika tidak: SUMBER BERBEDA, mark diabaikan (bukan rug, bukan sinyal keluar harga). */
+      pos.srcConflict = false;
+      if (q && q.priceUsd > 0 && pos.priceSource && q.source && q.source !== pos.priceSource && pos.lastPrice > 0) {
+        const gap = Math.abs(q.priceUsd / pos.lastPrice - 1) * 100;
+        if (gap > p.maxSourceGapPct) { pos.srcConflict = true; pos.srcConflictAt = now; q = null; skipNQ = true; }
+      }
+      if (pos.markAt) { const gs = (now - pos.markAt) / 1000; pos.lastMarkGapSec = gs; pos.maxMarkGapSec = Math.max(pos.maxMarkGapSec || 0, gs); }
       if (q && q.priceUsd > 0) { pos.lastPrice = q.priceUsd; pos.peakPrice = Math.max(pos.peakPrice, q.priceUsd); pos.markAt = now; pos.markSource = q.source || "DexScreener (mid)"; pos.noQuote = 0; }
-      else if (!(o && o.skipNoQuote)) pos.noQuote = (pos.noQuote || 0) + 1;
+      else if (!skipNQ) pos.noQuote = (pos.noQuote || 0) + 1;
       if (q && q.liquidityUsd != null) pos.lastLiq = q.liquidityUsd;
-      const ch = pos.lastPrice / pos.midAtEntry - 1;
+      const base = pos.fillPrice > 0 ? pos.fillPrice : pos.midAtEntry;   // v0.5.1 (QA B3): semua ambang diukur dari HARGA FILL (sudah termasuk dampak + slippage), bukan mid
+      const ch = pos.lastPrice / base - 1;
       const liqRatio = pos.entryLiq > 0 && pos.lastLiq != null ? pos.lastLiq / pos.entryLiq : null;
       const liqOk = liqRatio == null || liqRatio >= p.tpNeedLiqPct;   // TP/trailing hanya sah jika likuiditas masih >= 70% saat entri
       let reason = null, rug = false;
@@ -230,12 +245,12 @@
       else if (pos.noQuote >= p.rugNoQuoteMarks) { reason = "RUGGED: harga hilang " + pos.noQuote + "x mark berturut-turut (nilai 0)"; rug = true; }
       else if (liqRatio != null && liqRatio < 1 - p.liqCollapse) { reason = "RUGGED: likuiditas runtuh " + Math.round((1 - liqRatio) * 100) + "% dari saat entri"; rug = true; }
       else if (pos.lastLiq != null && pos.lastLiq < p.deadLiqUsd) { reason = "RUGGED: likuiditas < $" + p.deadLiqUsd; rug = true; }
-      else if (pos.lastPrice <= pos.midAtEntry * p.deadPriceFrac) { reason = "RUGGED: harga <= " + Math.round(p.deadPriceFrac * 100) + "% harga entri"; rug = true; }
+      else if (pos.lastPrice <= base * p.deadPriceFrac) { reason = "RUGGED: harga <= " + Math.round(p.deadPriceFrac * 100) + "% harga entri"; rug = true; }
       else if (p.liqExit != null && liqRatio != null && liqRatio <= 1 - p.liqExit) reason = "likuiditas turun >= " + Math.round(p.liqExit * 100) + "% dari entri";
       else if (liqOk && p.takeProfit != null && ch >= p.takeProfit) reason = "take profit +" + Math.round(p.takeProfit * 100) + "%";
       else if (ch <= -p.stopLoss) reason = "stop loss -" + Math.round(p.stopLoss * 100) + "%";
-      else if (liqOk && pos.peakPrice / pos.midAtEntry - 1 >= p.trailStart && (!p.trailAfterTier || pos.tiersDone.length > 0) && pos.lastPrice <= pos.peakPrice * (1 - p.trailPct)) reason = "trailing stop";
-      else if (p.noProgress && now - pos.openedAt >= p.noProgress.min * 60000 && pos.peakPrice / pos.midAtEntry - 1 < p.noProgress.gain) reason = "tanpa progres (< +" + Math.round(p.noProgress.gain * 100) + "% dalam " + p.noProgress.min + " mnt)";
+      else if (liqOk && pos.peakPrice / base - 1 >= p.trailStart && (!p.trailAfterTier || pos.tiersDone.length > 0) && pos.lastPrice <= pos.peakPrice * (1 - p.trailPct)) reason = "trailing stop";
+      else if (p.noProgress && now - pos.openedAt >= p.noProgress.min * 60000 && pos.peakPrice / base - 1 < p.noProgress.gain) reason = "tanpa progres (< +" + Math.round(p.noProgress.gain * 100) + "% dalam " + p.noProgress.min + " mnt)";
       else if (now - pos.openedAt >= p.timeStopMin * 60000) reason = "time stop " + p.timeStopMin + " mnt";
       if (reason) { exits.push({ mint: m, reason: reason, fraction: 1, rug: rug || undefined }); return; }
       /* Tangga TP: jual sebagian dari qty AWAL saat tingkat tercapai (belum pernah dijual). */
@@ -275,7 +290,7 @@
     return {
       status: status, equity: eq, start: r.start, pnl: eq - r.start, pnlPct: (eq / r.start - 1) * 100, roi: eq / r.start,
       realized: realized, unrealized: unreal, cash: r.cash, positionsValue: eq - r.cash,
-      rugged: s.closed.filter(function (t) { return t.rugged; }).length, failedTx: s.failedTx || 0, failedFeesUsd: s.failedFeesUsd || 0,
+      rugged: s.closed.filter(function (t) { return t.rugged; }).length, failedTx: s.failedTx || 0, failedSells: s.failedSells || 0, failedFeesUsd: s.failedFeesUsd || 0,
       open: Object.keys(r.positions).length, closedCount: closed.length, wins: wins.length, losses: closed.length - wins.length,
       winRate: closed.length ? wins.length / closed.length * 100 : null, best: best, worst: worst,
       maxDrawdownPct: s.curve.length >= 2 ? root.D3M.maxDrawdownPct(s.curve) : null,

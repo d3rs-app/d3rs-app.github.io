@@ -10,13 +10,13 @@
     debate: { title: "Debate & Validation", role: "Mencari kontradiksi antar laporan" },
     report: { title: "Performance & Reporting", role: "Ringkasan hasil & pola kesalahan" },
   };
-  const VERSION = "0.5.0";
+  const VERSION = "0.5.1";
   const PR = function () { return root.D3PRESETS; };
   const TRADE_STORE = {}, STATE_KEY = {};
   PR().ALL.forEach(function (b) { TRADE_STORE[b] = "sim_trades_" + b; STATE_KEY[b] = "state:" + b; });
   const SKEY = "d3rs.settings.v1", RKEY = "d3rs.running", HKEY = "d3rs.halt", STKEY = "d3rs.stopped";
   const REQ_INPUT = { scout: 1, market: 1, smartmoney: 1, risk: 1 };
-  const DEFAULT_SETTINGS = { startBalance: 1000, cycleSec: 30, perCycle: 5, concurrency: 3, budgetSec: 25, sv: 7, minTradeUsd: 5, dailyLossPct: 50, chartMode: "candle", callTimeoutMs: 60000, initTimeoutMs: 8000, initAttempts: 3, riskRetryMs: 20000, queueMax: 120, failProb: 0.05, latencySec: 20, requireSellQuote: true, fastMarkSec: 8, queueTtlMin: 25, real: { perTradeSol: 0.05, slippagePct: 3, minPerTradeSol: 0.01, dailyLossPct: 50, locked: true } };
+  const DEFAULT_SETTINGS = { startBalance: 1000, cycleSec: 30, perCycle: 5, concurrency: 3, budgetSec: 25, sv: 7, minTradeUsd: 5, dailyLossPct: 50, chartMode: "candle", callTimeoutMs: 60000, initTimeoutMs: 8000, initAttempts: 3, riskRetryMs: 20000, queueMax: 120, failProb: 0.05, failProbLabel: "ESTIMATE", latencySec: 20, pumpAppRoute: false, maxPerTokenManualPct: 10, requireSellQuote: true, fastMarkSec: 8, queueTtlMin: 25, real: { perTradeSol: 0.05, slippagePct: 3, minPerTradeSol: 0.01, dailyLossPct: 20, locked: true } };
   const STATUSES = ["SCANNING", "ANALYZING", "RUG CHECK", "WATCHLIST", "PAPER BUY", "HOLDING (SIMULATED)", "PAPER SELL", "SKIPPED", "AVOID"];
   const NOT_CONNECTED = [
     { name: "Smart money indexer (Birdeye/Nansen/Helius)", why: "Butuh API key berbayar + server. Skor smart money = UNKNOWN." },
@@ -262,7 +262,7 @@
   C.makeEngine = function (book, preset, pub, state) {
     const self = this;
     return new D3PaperEngine({
-      book: book, params: Object.assign({ startBalance: this.settings.startBalance, dailyLossPct: this.settings.dailyLossPct / 100, minTradeUsd: this.settings.minTradeUsd, failProb: this.settings.failProb, latencySec: this.settings.latencySec }, preset.engine), publicKey: pub, state: state,
+      book: book, params: Object.assign({ startBalance: this.settings.startBalance, dailyLossPct: this.settings.dailyLossPct / 100, minTradeUsd: this.settings.minTradeUsd, failProb: this.settings.failProb, latencySec: this.settings.latencySec, pumpAppRoute: !!this.settings.pumpAppRoute }, preset.engine), publicKey: pub, state: state,
       claim: function (t) { if (!t || !t.id || self.claimed.has(t.id)) return false; self.claimed.add(t.id); return true; },
       markUsed: function (t, purpose, sig) {
         const c = self.ticketCounts[book] || (self.ticketCounts[book] = { open: 0, close: 0 });
@@ -443,6 +443,7 @@
     if (!worst) return capErr + " (tidak ada posisi lemah yang layak dirotasi)";
     const r = await this.sell(worst.m, "rotasi ke " + sym + " (skor " + score + ")", undefined, book, 1);
     if (r && r.ok) eng.state.rotations.push(Date.now());
+    if (r && r.pending) return capErr + " (rotasi: jual posisi lemah tertunda latensi; entri dicoba lagi di siklus berikutnya)";
     if (!r || !r.ok) return capErr + " (rotasi gagal: " + ((r && (r.reason || (r.reasons || []).join(","))) || "?") + ")";
     return eng.canOpen(mint);
   };
@@ -625,12 +626,12 @@
   C.startFastMark = function () {
     const self = this; clearInterval(this.fastTimer);
     const sec = this.settings.fastMarkSec || 8; if (!(sec > 0)) return;
-    this.fastTimer = setInterval(function () { if (self.running && !self.busy) self.markPositions({ fast: true }).catch(function () {}); }, sec * 1000);
+    this.fastTimer = setInterval(function () { if (self.running) self.markPositions({ fast: true }).catch(function () {}); }, sec * 1000);
     if (this.fastTimer.unref) this.fastTimer.unref();
   };
   C.drainFills = async function () { while (this.fills.size) await Promise.all(Array.from(this.fills)); };
-  C.freshQuote = async function (mint) {
-    try { const q = await this.call("market", "quotes", { mints: [mint] }); this.track(q.fetch); return q.quotes[mint] || null; } catch (e) { return null; }
+  C.freshQuote = async function (mint, cross) {
+    try { const q = await this.call("market", "quotes", { mints: [mint], cross: !!cross }); this.track(q.fetch); return q.quotes[mint] || null; } catch (e) { return null; }
   };
   /* Uji kemampuan-jual (kuotasi jual Jupiter hanya-baca, di-cache 60 dtk). Tidak ada rute = AVOID untuk buku mana pun. */
   C.sellCheck = async function (mint, price, usd) {
@@ -647,9 +648,9 @@
   /* Eksekusi fill SETELAH latensi: kuotasi segar, cek umur, lalu engine.open (biaya + slippage + peluang gagal-tx). */
   C.executeFills = async function (job) {
     const self = this, opened = [], notes = [], mint = job.mint, s2 = job.sym, t = job.t, results = [];
-    const q = await this.freshQuote(mint);
+    const q = await this.freshQuote(mint, true);   // v0.5.1: cek silang DexScreener vs Jupiter pada kuotasi segar fill
     if (t) delete t.pendingFill;
-    const quote = q && q.priceUsd > 0 ? { mint: mint, symbol: s2, name: job.name, priceUsd: q.priceUsd, liquidityUsd: q.liquidityUsd, fetchedAt: q.fetchedAt, pump: q.pump, source: q.source, dataConflict: job.market && job.market.dataConflict } : null;
+    const quote = q && q.priceUsd > 0 ? { mint: mint, symbol: s2, name: job.name, priceUsd: q.priceUsd, liquidityUsd: q.liquidityUsd, fetchedAt: q.fetchedAt, pump: q.pump, source: q.source, dataConflict: q && q.crossUnknown ? !!(job.market && job.market.dataConflict) : !!(q && q.dataConflict) } : null;
     for (let i = 0; i < job.approved.length; i++) {
       const x = job.approved[i], eng = this.engines[x.b], preset = x.preset;
       if (!quote) { notes.push(preset.short + ": fill batal, kuotasi segar tidak tersedia"); results.push({ b: x.b, ok: false, reason: "kuotasi segar tidak tersedia (DATA UNAVAILABLE)" }); this.log("warn", "engine", "[" + preset.name + "] " + s2 + ": fill batal, kuotasi tidak tersedia"); continue; }
@@ -722,11 +723,15 @@
     return { ok: true, mint: mint, symbol: pre.symbol, usd: usd, latencySec: lat, done: done, pre: pre };
   };
   /* amount: { usd } atau { pct } (% dari kas buku Manual SAAT INI, dihitung sekali) */
-  C.manualBuy = async function (mint, amount) {
+  /* Batas per token buku Manual (default 10% ekuitas Manual). Persentase EKSPLISIT di keranjang (?pct=) boleh melampaui batas, dengan peringatan. */
+  C.manualCapUsd = function () { return this.engines.manual.equity() * (this.settings.maxPerTokenManualPct || 10) / 100; };
+  C.manualBuy = async function (mint, amount, opts) {
     const eng = this.engines.manual, cash = eng.cash();
     const usd = amount && amount.usd > 0 ? Number(amount.usd) : amount && amount.pct > 0 ? cash * Number(amount.pct) / 100 : 0;
     if (!(usd >= 1)) return { ok: false, reasons: ["jumlah tidak sah (minimal $1)"] };
     if (usd > cash + 1e-9) return { ok: false, reasons: ["kas Manual tidak cukup ($" + cash.toFixed(2) + ")"] };
+    const cap = this.manualCapUsd();
+    if (usd > cap + 1e-9 && !(opts && opts.allowOver)) return { ok: false, reasons: ["BATAS PER TOKEN (Manual): $" + usd.toFixed(2) + " > " + (this.settings.maxPerTokenManualPct || 10) + "% ekuitas Manual ($" + cap.toFixed(2) + "). Kecilkan jumlah (keranjang dengan pct eksplisit tetap boleh, dengan peringatan)."] };
     const o = await this.manualOrder(mint, usd);
     if (!o.ok) return o;
     const r = await o.done;
@@ -743,30 +748,51 @@
       if (!o.ok) { out.push({ mint: o.mint, symbol: o.symbol, ok: false, reasons: o.reasons }); continue; }
       const r = await o.done; out.push(Object.assign({ mint: o.mint, symbol: o.symbol, usd: usd }, r, { reasons: r.ok ? [] : [r.reason] }));
     }
-    return { pct: Number(pct), usdEach: usd, cash0: cash0, results: out };
+    const cap = this.manualCapUsd(), over = usd > cap + 1e-9;
+    return { pct: Number(pct), usdEach: usd, cash0: cash0, results: out, capUsd: cap, overCap: over, warn: over ? "PERINGATAN: " + Number(pct) + "% per token ($" + usd.toFixed(2) + ") melebihi batas wajar per token Manual (" + (this.settings.maxPerTokenManualPct || 10) + "% = $" + cap.toFixed(2) + "). Diizinkan karena persentase eksplisit di tautan." : null };
   };
-  C.sell = async function (mint, reason, quote, book, fraction, tiers) {
+  /* Keluar (v0.5.1, QA B2/B5): dijadwalkan dengan LATENSI yang sama seperti entri dan diisi pada kuotasi SEGAR (gap-through). Tidak butuh tiket Risk Guard (Risk Guard hanya menjaga entri). RUGGED diisi segera (tidak ada kuotasi yang layak ditunggu). Tidak memblokir loop mark. */
+  C.sell = async function (mint, reason, quote, book, fraction, tiers, o) {
+    o = o || {}; book = book || this.books()[0];
+    this.pendingExits = this.pendingExits || new Map();
+    const key = book + ":" + mint;
+    if (this.pendingExits.has(key)) return { ok: true, pending: true, dup: true };
+    const lat = this.settings.latencySec || 0, rug = !!(quote && quote.rugged) || /^RUGGED/.test(String(reason || ""));
+    if (!(lat > 0) || rug || o.immediate) return this.executeExit(mint, reason, quote, book, fraction, tiers, false);
+    this.pendingExits.set(key, { at: Date.now(), reason: reason });
+    const t = this.tokens.get(mint); this.log("info", "engine", "ORDER JUAL TERTUNDA [" + book + "] " + ((t && t.symbol) || mint.slice(0, 4)) + " (" + reason + "): latensi simulasi " + lat + " dtk, fill pada kuotasi segar");
+    const self = this, rm = function () { self.pendingExits.delete(key); };
+    const done = new Promise(function (r) { setTimeout(r, lat * 1000); }).then(function () { return self.executeExit(mint, reason, null, book, fraction, tiers, true); }).then(function (r) { rm(); return r; }, function (e) { rm(); throw e; });
+    this.fills.add(done); const fin = function () { self.fills.delete(done); }; done.then(fin, fin);
+    return { ok: true, pending: true, latencySec: lat, done: done };
+  };
+  C.executeExit = async function (mint, reason, quote, book, fraction, tiers, delayed) {
     book = book || this.books()[0];
     const eng = this.engines[book], preset = PR().PRESETS[book];
     const t = this.tokens.get(mint) || { mint: mint, symbol: "?" };
-    if (!quote) {
+    if (!eng.state.positions[mint]) return { ok: false, reason: "tidak ada posisi" };
+    const pos0 = eng.state.positions[mint];
+    if (delayed && !(quote && quote.rugged)) {   // fill keluar = kuotasi SEGAR setelah latensi (gap-through: harga nyata saat itu, bukan harga pemicu)
+      const fq = await this.freshQuote(mint);
+      if (!fq || !(fq.priceUsd > 0)) { this.log("warn", "engine", "Jual " + (t.symbol || mint) + " [" + book + "] batal: kuotasi segar tidak tersedia; dicoba lagi di mark berikutnya"); return { ok: false, reason: "kuotasi segar tidak tersedia", retry: true }; }
+      if (pos0.priceSource && fq.source && fq.source !== pos0.priceSource && pos0.lastPrice > 0 && Math.abs(fq.priceUsd / pos0.lastPrice - 1) * 100 > eng.params.maxSourceGapPct) { this.log("warn", "engine", "Jual " + (t.symbol || mint) + " ditunda: SUMBER HARGA BERBEDA (" + fq.source + " vs " + pos0.priceSource + ")"); return { ok: false, reason: "sumber harga berbeda", retry: true }; }
+      quote = fq;
+    } else if (!quote) {
       const q = await this.call("market", "quotes", { mints: [mint] });
       this.track(q.fetch); quote = q.quotes[mint];
       if (!quote) { this.log("warn", "engine", "Tidak bisa menutup " + (t.symbol || mint) + ": harga tidak tersedia"); return { ok: false, reason: "harga tidak tersedia" }; }
     }
     const fr = fraction == null ? 1 : fraction;
-    this.setStep("risk", (t.symbol || "?") + " [" + preset.name + "]: tiket SELL (" + reason + ")", "run");
-    let auth;
-    try { auth = await this.call("risk", "authorize", { side: "SELL", mint: mint, reason: reason, fraction: fr < 1 ? fr : undefined }); }
-    catch (e) { this.log("warn", "risk", "Tiket SELL gagal (Risk Guard tidak tersedia): " + e.message); return { ok: false, reason: "Risk Guard tidak tersedia: " + e.message }; }
-    if (!auth.ok) { this.log("warn", "risk", "Tiket SELL ditolak", { reasons: auth.reasons }); return auth; }
-    const res = await eng.close(auth.ticket, auth.sig, { mint: mint, priceUsd: quote.priceUsd, liquidityUsd: quote.liquidityUsd, rugged: quote.rugged }, reason, fr, tiers);
+    this.setStep("risk", (t.symbol || "?") + " [" + preset.name + "]: order JUAL (" + reason + ")", "run");
+    const res = await eng.exit({ mint: mint, priceUsd: quote.priceUsd, liquidityUsd: quote.liquidityUsd, rugged: quote.rugged }, reason, fr, tiers);
+    const auth = { ticket: { id: "exit" } };
     if (res.ok && res.partial) {
       this.setStep("risk", (t.symbol || "?") + " [" + preset.name + "]: jual sebagian selesai (" + reason + ")", "done");
-      this.log("trade", "engine", "PAPER SELL SEBAGIAN [" + preset.name + "] " + (res.position.symbol) + " " + reason + " P/L bagian $" + res.pnlUsd.toFixed(2), { book: book, partial: true, ticket: auth.ticket.id });
+      this.log("trade", "engine", "PAPER SELL SEBAGIAN [" + preset.name + "] " + (res.position.symbol) + " " + reason + " P/L bagian $" + res.pnlUsd.toFixed(2), { book: book, partial: true, exit: true });
       this.emit("trade", { side: "PARTIAL", book: book, symbol: res.position.symbol, mint: mint, pnlUsd: res.pnlUsd, reason: reason });
       await this.persist();
     } else if (res.ok) {
+      const tcn = this.ticketCounts[book] || (this.ticketCounts[book] = { open: 0, close: 0 }); tcn.close++;   // keluar tanpa tiket: hitung penutupan penuh untuk verifikasi jumlah trade
       await D3DB.put(TRADE_STORE[book], res.trade);
       this.setStep("risk", (t.symbol || "?") + " [" + preset.name + "]: PAPER SELL selesai (" + reason + ")", "done");
       if (this.tokens.has(mint)) {

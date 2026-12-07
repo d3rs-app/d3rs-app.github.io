@@ -100,6 +100,19 @@
         if (pr > 0) out[m] = { mint: m, symbol: null, priceUsd: pr, liquidityUsd: null, change24: D3U.num(x.priceChange24h), source: "Jupiter (cadangan)", fetchedAt: rj.fetchedAt };
       });
     }
+    /* v0.5.1 (QA B4): cek silang pada kuotasi segar untuk fill: harga Jupiter vs DexScreener; selisih > 20% = DATA CONFLICT. Jupiter gagal = tidak diketahui (bukan konflik). */
+    if (p.cross) {
+      const have = mints.filter(function (m) { return out[m] && out[m].source === "DexScreener (mid)"; });
+      if (have.length) {
+        const rc = await D3N.get("jupiter", "/price/v3?ids=" + have.join(","));
+        fetches.push(D3N.logEntry(rc));
+        have.forEach(function (m) {
+          const x = rc.ok && rc.data && rc.data[m], jp = x ? D3U.num(x.usdPrice) : null, dp = out[m].priceUsd;
+          if (jp > 0 && dp > 0) { out[m].jupPriceUsd = jp; out[m].priceDiffPct = Math.abs(dp / jp - 1) * 100; out[m].dataConflict = out[m].priceDiffPct > 20; }
+          else out[m].crossUnknown = true;
+        });
+      }
+    }
     let sol = null;
     if (p.withSol) {
       const rs = await D3N.get("jupiter", "/price/v3?ids=So11111111111111111111111111111111111111112");

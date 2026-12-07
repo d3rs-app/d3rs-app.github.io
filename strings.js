@@ -31,6 +31,6 @@
     ticket: "Setiap paper BUY/SELL wajib membawa Tiket Eksekusi yang ditandatangani Risk Guard (ECDSA P-256, kunci privat tidak bisa diekspor, hanya ada di worker Risk Guard). Tiket berlaku 60 detik, sekali pakai, terikat ke token dan sisi transaksi.",
     wallet: "Trading di aplikasi ini PAPER saja. Aplikasi tidak menandatangani apa pun, tidak mengirim transaksi, dan tidak pernah meminta seed phrase atau private key. Dompet autopilot di bawah hanya DIBACA lewat RPC publik; tombol Hubungkan Phantom hanya meminta alamat publik atas ketukan Anda.",
     real: "Real Mode TERKUNCI. Tidak ada swap Jupiter, tidak ada transfer, tidak ada transaksi blockchain; semua beli/jual bersifat virtual. Mengaktifkannya butuh versi baru dan persetujuan eksplisit Anda.",
-    fees: "Asumsi simulasi (ESTIMATE): biaya 0,5% per sisi + $0,05 prioritas; slippage = dampak pool + 1%. Ukuran posisi, TP bertahap, SL, trailing, dan time stop berbeda per profil (lihat Profil strategi). Harga mark bisa basi (ditandai MARK STALE).",
+    fees: "Asumsi simulasi (HYPOTHESIS/ESTIMATE): biaya pump.fun 1,25% per sisi (+0,45% hanya bila rute = aplikasi pump.fun), DEX lain 1,0% per sisi, prioritas $0,15; slippage = dampak pool + 1–1,5%; latensi sebelum fill dan sebelum jual; tx gagal 5% = ESTIMATE belum terkalibrasi. Ukuran posisi, TP bertahap, SL, trailing, dan time stop berbeda per profil, dihitung dari harga FILL. Harga mark bisa basi (ditandai MARK STALE).",
   };
 })(typeof self !== "undefined" ? self : globalThis);
