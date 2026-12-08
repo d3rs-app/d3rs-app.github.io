@@ -33,6 +33,10 @@ self.onmessage = async function (ev) {
     }
     if (msg.type === "config") { if (signer) signer.cfg = (msg.payload || {}).configHash || null; return reply({ ok: true, result: true }); }
     if (msg.type === "head") return reply({ ok: true, result: signer ? signer.head() : null });
+    /* v0.5.4: event yang sudah ditandatangani tetapi balasannya hilang (call timeout / tab di-suspend) diambil ulang dari cincin worker. */
+    if (msg.type === "audit_since") return reply({ ok: true, result: signer ? signer.since((msg.payload || {}).after) : { events: [], oldest: null, head: null } });
+    /* v0.5.4: event 'reanchor' bertanda tangan: mencatat celah rantai lama + ringkasan arsip, lalu segmen baru berlanjut dari ekor arsip. */
+    if (msg.type === "reanchor") { if (!signer) return reply({ ok: false, error: "belum ada identitas" }); const au = await audit("reanchor", msg.payload, { anchorId: (msg.payload || {}).anchorId || null }, "OK"); return reply({ ok: true, result: { audit: au.event, auditMs: au.ms } }); }
     if (msg.type === "rotate") { if (!signer) return reply({ ok: false, error: "belum ada identitas" }); return reply({ ok: true, result: await signer.rotate() }); }
     if (msg.type === "probe") {
       const others = Object.keys(ALLOWED).filter(function (k) { return k !== NAME; });

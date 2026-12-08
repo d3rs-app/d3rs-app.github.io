@@ -74,7 +74,7 @@
     try { const k = await crypto.subtle.importKey("jwk", pubJwk, ALG, false, ["verify"]); return await crypto.subtle.verify(SIG, k, U().unb64(sig), enc.encode(U().canon(obj))); } catch (e) { return false; }
   }
   /* Signer: hidup di dalam worker agen. Kunci privat tidak pernah keluar (non-extractable). */
-  function Signer(agent, sessionId, head) { this.agent = agent; this.sid = sessionId; this.seq = head && head.seq || 0; this.prev = head && head.hash || "0"; this.cfg = null; this.key = null; this.keys = []; }
+  function Signer(agent, sessionId, head) { this.agent = agent; this.sid = sessionId; this.seq = head && head.seq || 0; this.prev = head && head.hash || "0"; this.cfg = null; this.key = null; this.keys = []; this.recent = []; }
   Signer.prototype.init = async function () { this.key = await newKey(); const rec = await this._record(null); return rec; };
   Signer.prototype._record = async function (rotatedFrom) {
     const k = this.key, base = { kid: k.kid, agent_id: this.agent, session_id: this.sid, created_at: Date.now(), pub: k.pub, rotated_from: rotatedFrom || null };
@@ -88,8 +88,12 @@
       input_hash: await U().sha256(U().canon(input === undefined ? null : input)), output_hash: await U().sha256(U().canon(output === undefined ? null : output)),
       config_hash: this.cfg, prev_hash: this.prev, kid: this.key.kid, status: status || "OK" };
     ev.hash = await eventHash(ev); ev.sig = await sign(this.key.priv, body(ev));
-    this.seq = ev.seq; this.prev = ev.hash; this.lastTs = ev.ts; return ev;
+    this.seq = ev.seq; this.prev = ev.hash; this.lastTs = ev.ts;
+    /* v0.5.4: cincin event terbaru. Bila balasan worker->core hilang (call sudah timeout / tab di-suspend), core mengambil event yang terlewat dari sini sehingga rantai tetap berurutan. */
+    this.recent.push(ev); if (this.recent.length > 1000) this.recent.shift();
+    return ev;
   };
+  Signer.prototype.since = function (after) { const a = Number(after) || 0; return { events: this.recent.filter(function (e) { return e.seq > a; }).slice(0, 500), oldest: this.recent.length ? this.recent[0].seq : null, head: this.head() }; };
   Signer.prototype.event = function (kind, input, output, status) { const self = this; return this._q(function () { return self._event(kind, input, output, status); }); };
   /* Rotasi: event 'rotate' ditandatangani kunci LAMA dan memuat kunci baru; kunci baru memberi bukti kepemilikan. */
   Signer.prototype.rotate = function () {
@@ -104,7 +108,7 @@
   Signer.prototype.probeExport = async function () { try { await crypto.subtle.exportKey("jwk", this.key.priv); return false; } catch (e) { return true; } };
 
   /* Verifikasi rantai audit. events: semua event; keys: registri kunci; revoked: [{kid, at}]; heads: {agent: {seq, hash}} dari worker (opsional). */
-  async function verifyChain(events, keys, revoked, heads) {
+  async function verifyChain(events, keys, revoked, heads, anchors) {
     const byAgent = {}, kmap = {}, rev = {}, breaks = [];
     (keys || []).forEach(function (k) { kmap[k.kid] = k; });
     (revoked || []).forEach(function (r) { rev[r.kid] = r.at; });
@@ -112,6 +116,12 @@
     let checked = 0;
     for (const agent of Object.keys(byAgent)) {
       const list = byAgent[agent].slice().sort(function (a, b) { return a.seq - b.seq; });
+      /* v0.5.4: segmen baru setelah RE-ANCHOR. Event pertama rantai live HARUS event 'reanchor' yang tersambung (seq+1, prev_hash) ke ekor arsip; tidak cocok = putus. */
+      const an = (anchors || []).filter(function (x) { return x.agent === agent; }).sort(function (x, y) { return y.lastSeq - x.lastSeq; })[0];
+      if (an && list.length) {
+        const f = list[0];
+        if (f.kind !== "reanchor" || f.seq !== an.lastSeq + 1 || f.prev_hash !== an.lastHash || (an.eventId && f.event_id !== an.eventId)) breaks.push({ agent: agent, seq: f.seq, event_id: f.event_id, why: "jangkar re-anchor tidak cocok (event pertama segmen baru bukan 'reanchor' yang tersambung ke arsip seq " + an.lastSeq + ")" });
+      }
       for (let i = 0; i < list.length; i++) {
         const e = list[i]; checked++;
         const bad = function (why) { breaks.push({ agent: agent, seq: e.seq, event_id: e.event_id, why: why }); };
@@ -134,6 +144,25 @@
       if (hd && last && (hd.seq !== last.seq || hd.hash !== last.hash) && hd.seq >= 1) breaks.push({ agent: agent, seq: last.seq, why: hd.seq > last.seq ? "ekor rantai terpotong (worker mencatat seq " + hd.seq + ", tersimpan " + last.seq + ")" : "ekor rantai tidak cocok dengan worker" });
     }
     return { ok: breaks.length === 0, checked: checked, agents: Object.keys(byAgent).length, breaks: breaks };
+  }
+
+  /* v0.5.4: ringkasan arsip (urutan hash event) agar arsip lama bisa dicek ulang; dan deteksi celah seq "bug v0.5.3" yang aman di-re-anchor.
+     Syarat: SEMUA temuan verifyChain pada agen itu hanya 'urutan loncat' maju (isi, tanda tangan, kunci, pencabutan, waktu, prev_hash semua sah). Selain itu = TIDAK dipulihkan otomatis. */
+  async function archiveDigest(events) { const l = events.slice().sort(function (a, b) { return a.seq - b.seq; }).map(function (e) { return e.seq + ":" + e.hash; }); return U().sha256(l.join("|")); }
+  async function scanKnownGap(events, keys, revoked, anchors, agents) {
+    const out = [], byAgent = {};
+    (events || []).forEach(function (e) { (byAgent[e.agent_id] || (byAgent[e.agent_id] = [])).push(e); });
+    for (const agent of Object.keys(byAgent)) {
+      if (agents && agents.indexOf(agent) < 0) continue;
+      const list = byAgent[agent].slice().sort(function (a, b) { return a.seq - b.seq; });
+      const v = await verifyChain(list, keys, revoked, null, anchors);
+      if (v.ok) continue;
+      const onlyGaps = v.breaks.every(function (b) { return /^urutan loncat/.test(b.why); });
+      const gaps = []; for (let i = 1; i < list.length; i++) if (list[i].seq !== list[i - 1].seq + 1 && list[i].seq > list[i - 1].seq) gaps.push({ from: list[i - 1].seq, to: list[i].seq, missing: list[i].seq - list[i - 1].seq - 1, at: list[i].ts });
+      const last = list[list.length - 1];
+      out.push({ agent: agent, eligible: onlyGaps && gaps.length > 0 && gaps.length === v.breaks.length, breaks: v.breaks.map(function (b) { return b.why; }).slice(0, 5), gaps: gaps, missingTotal: gaps.reduce(function (s, g) { return s + g.missing; }, 0), count: list.length, firstSeq: list[0].seq, lastSeq: last.seq, lastHash: last.hash });
+    }
+    return out;
   }
 
   /* ---------- A7: sidik jari konfigurasi + snapshot sesi yang tidak bisa diubah ---------- */
@@ -186,6 +215,6 @@
   }
 
   root.D3I = { VERSION: VERSION, Latency: Latency, pct: pct, now: now, makeInput: makeInput, checkInput: checkInput, checkInputs: checkInputs, SOURCES: SOURCES,
-    Round: Round, Signer: Signer, newKey: newKey, sign: sign, verifySig: verifySig, eventHash: eventHash, verifyChain: verifyChain,
+    Round: Round, Signer: Signer, newKey: newKey, sign: sign, verifySig: verifySig, eventHash: eventHash, verifyChain: verifyChain, scanKnownGap: scanKnownGap, archiveDigest: archiveDigest,
     fingerprint: fingerprint, snapshot: snapshot, checkConfig: checkConfig, deepFreeze: deepFreeze, replayDecision: replayDecision, lookahead: lookahead, VARIANTS: VARIANTS };
 })(typeof self !== "undefined" ? self : globalThis);

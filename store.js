@@ -2,8 +2,8 @@
    Log sistem berantai hash (setiap entri memuat hash entri sebelumnya). */
 (function (root) {
   "use strict";
-  const NAME = "d3rs", VER = 4;
-  const STORES = { audit_events: "id", commitments: "id", agent_keys: "id", revocations: "id", config_history: "id", sessions: "id", selftests: "id", replay_inputs: "id", market_data: "mint", agent_reports: "rid", risk_reports: "mint", paper_portfolio: "k", sim_trades: "id", sim_trades_momentum: "id", sim_trades_early: "id", sim_trades_breakout: "id", sim_trades_volflip: "id", sim_trades_rotation: "id", sim_trades_manual: "id", sim_trades_control: "id", logos: "mint", system_logs: "seq", tokens: "mint", tickets: "id" };
+  const NAME = "d3rs", VER = 5;
+  const STORES = { audit_events: "id", audit_archive: "id", audit_anchors: "id", commitments: "id", agent_keys: "id", revocations: "id", config_history: "id", sessions: "id", selftests: "id", replay_inputs: "id", market_data: "mint", agent_reports: "rid", risk_reports: "mint", paper_portfolio: "k", sim_trades: "id", sim_trades_momentum: "id", sim_trades_early: "id", sim_trades_breakout: "id", sim_trades_volflip: "id", sim_trades_rotation: "id", sim_trades_manual: "id", sim_trades_control: "id", logos: "mint", system_logs: "seq", tokens: "mint", tickets: "id" };
   const CAPS = { commitments: 1500, replay_inputs: 250, market_data: 400, agent_reports: 600, risk_reports: 400, system_logs: 2000, tokens: 600 };
   let db = null, head = "0", seq = 0;
   function req2p(r) { return new Promise(function (res, rej) { r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
@@ -26,6 +26,7 @@
   function get(store, k) { return req2p(tx(store, "readonly").get(k)); }
   function all(store) { return req2p(tx(store, "readonly").getAll()); }
   function count(store) { return req2p(tx(store, "readonly").count()); }
+  function del(store, k) { return req2p(tx(store, "readwrite").delete(k)); }
   function clear(store) { return req2p(tx(store, "readwrite").clear()); }
   function lastOf(store) {
     return new Promise(function (res, rej) {
@@ -65,5 +66,5 @@
     }
     return { ok: ok, bad: bad, head: head };
   }
-  root.D3DB = { open: open, put: put, get: get, all: all, count: count, clear: clear, trim: trim, log: log, verifyChain: verifyChain, flush: function () { return chain; }, head: function () { return head; } };
+  root.D3DB = { open: open, del: del, put: put, get: get, all: all, count: count, clear: clear, trim: trim, log: log, verifyChain: verifyChain, flush: function () { return chain; }, head: function () { return head; } };
 })(typeof self !== "undefined" ? self : globalThis);

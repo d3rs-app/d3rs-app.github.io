@@ -1,4 +1,4 @@
-/* D3RS v0.5.3 UI: satu layar + bottom sheet. PAPER MODE (HIGH-RISK FLIP, simulasi). Tidak ada kode wallet; Phantom tidak dimuat/dihubungkan. */
+/* D3RS v0.5.4 UI: satu layar + bottom sheet. PAPER MODE (HIGH-RISK FLIP, simulasi). Tidak ada kode wallet; Phantom tidak dimuat/dihubungkan. */
 (function () {
   "use strict";
   const DUMMY = {};
@@ -83,6 +83,7 @@
     if (core.ready) core.books().forEach(function (b) { const s = eng(b).stats(); if (!s.ledgerOk) bad.push("LEDGER MISMATCH di buku " + bookName(b) + ": " + s.ledgerDiffs.join("; ")); });
     if (core.ready) core.books().forEach(function (b) { const dl = eng(b).dailyLoss(); if (dl.hit) bad.push("DAILY LOSS LIMIT HIT (" + bookName(b) + "): rugi " + dl.lossPct.toFixed(1) + "% dari total saldo awal hari (batas " + dl.limitPct.toFixed(0) + "%). BUY baru dihentikan sampai " + hhmm(dl.resetAt) + " besok; posisi terbuka tidak dijual paksa."); });
     if (core.halt) bad.unshift((core.halt.mode === "EMERGENCY" ? "PAUSE DARURAT" : "KEGAGALAN VALIDASI KRITIS") + ": " + core.halt.reason + " · keputusan & BUY baru dihentikan; posisi terbuka tidak dijual paksa. Buka Agents → Independensi untuk melanjutkan.");
+    if (core.ready && (core.anchors || []).length) msgs.push("Rantai audit di-RE-ANCHOR " + core.anchors.length + "× (celah dicatat, arsip disimpan): lihat Agents → Independensi.");
     const el = $("banner");
     if (!msgs.length && !bad.length) { el.hidden = true; return; }
     el.hidden = false; el.className = "banner" + (bad.length ? " bad" : ""); el.textContent = bad.concat(msgs).join(" · ");
@@ -419,6 +420,13 @@
     if (!k.length) return '<p class="note">Belum ada sampel. Angka hanya muncul setelah diukur.</p>';
     return '<div class="tbl"><div class="tr th"><span>metrik</span><span>n</span><span>P50</span><span>P95</span><span>P99</span></div>' + k.map(function (n) { const v = map[n]; return '<div class="tr"><span>' + esc(n) + "</span><span>" + v.n + "</span><span>" + fmtMs(v.p50) + "</span><span>" + fmtMs(v.p95) + "</span><span>" + fmtMs(v.p99) + "</span></div>"; }).join("") + '</div><p class="note">ms, nearest-rank. n kecil (< 20) = belum representatif.</p>';
   }
+  /* v0.5.4: bukti jujur bahwa RE-ANCHOR terjadi (rantai lama diarsipkan, celah dicatat, segmen baru bertanda tangan). */
+  function reanchorSec() {
+    const an = core.anchors || []; if (!an.length) return "";
+    return '<div class="sec"><h3>RE-ANCHOR RANTAI AUDIT <span class="chip ist-PARTIAL">' + an.length + "×</span></h3>" +
+      '<p class="note">Rantai audit lama pernah terputus (bug v0.5.3: event yang sudah ditandatangani tidak tercatat karena balasan agen datang terlambat). Tidak ada bukti perubahan isi/tanda tangan; <b>penyebabnya tidak bisa dibuktikan secara kriptografis</b>, hanya konsisten dengan bug itu. Event lama DIARSIPKAN (bukan dihapus), celah dicatat apa adanya, lalu segmen baru dimulai dengan event \'reanchor\' bertanda tangan yang tersambung ke ekor arsip. Posisi, ledger, dan Risk Guard tidak berubah.</p>' +
+      '<ul class="list">' + an.map(function (a) { return "<li><b>" + esc(a.agent) + "</b> · " + new Date(a.at).toLocaleString("id-ID") + " · v" + esc(a.version) + " · diarsipkan " + a.archivedCount + " event (seq " + a.firstSeq + "–" + a.lastSeq + ") · celah: " + a.gaps.map(function (g) { return g.from + "→" + g.to + " (" + g.missing + " hilang)"; }).join(", ") + " · total hilang " + a.missingTotal + " · " + (a.eventId ? "event reanchor " + esc(a.eventId.slice(0, 8)) + " tercatat" : '<span class="err">event reanchor belum tercatat</span>') + "</li>"; }).join("") + "</ul></div>";
+  }
   function renderIndependence() {
     const ind = core.independence(), r = core.indep || {}, h = core.halt;
     let o = '<div class="sec"><h3>STATUS ' + ist(ind.overall) + '</h3><p class="note">Di iPhone A1 dan A2 maksimal PARTIAL: agen = Web Worker (bukan proses OS) dan data = IndexedDB (bukan Postgres) — butuh backend Mac (ditunda). Status lain naik ke PASS hanya jika semua tesnya lulus dan ada bukti live.</p>' +
@@ -434,6 +442,7 @@
     const s = core.session, cfg = core.cfgHistory || [];
     o += '<div class="sec"><h3>A7 · KONFIGURASI & SESI</h3><dl class="kv"><dt>Sidik jari SHA-256</dt><dd class="num">' + esc((core.curCfgHash || "").slice(0, 32)) + "…</dd><dt>Sesi</dt><dd>" + (s ? esc(s.snap.sid.slice(-8)) + " · " + (s.valid ? '<span class="chip ist-PASS">VALID</span>' : '<span class="chip ist-FAIL">INVALID</span>') + " · " + esc(s.approvedBy) : "—") + "</dd><dt>Versi disetujui</dt><dd>" + cfg.length + "</dd></dl>" + (s && !s.valid ? '<p class="err">' + esc(s.invalidReason) + "</p>" : "") +
       '<ul class="list">' + cfg.slice(-5).reverse().map(function (c) { return "<li>v" + c.ver + " · " + esc(c.hash.slice(0, 12)) + "… · " + hhmmss(c.at) + " · " + esc(c.approvedBy) + "</li>"; }).join("") + '</ul><div class="btns"><button class="btn" type="button" data-act="cfg-approve">Setujui konfigurasi saat ini</button></div></div>';
+    o += reanchorSec();
     o += '<div class="sec"><h3>A6 · RANTAI AUDIT LIVE</h3>' + (r.chain ? '<p class="note">' + (r.chain.ok ? "Terverifikasi: " : "RANTAI PUTUS: ") + r.chain.checked + " event, " + r.chain.agents + " agen" + (r.chain.ok ? "." : ". " + esc((r.chain.breaks[0] || {}).why || "")) + "</p>" : '<p class="note">Belum ada event terverifikasi.</p>') + '<p class="note">Batas jujur: tanda tangan + rantai hash mendeteksi perubahan, penghapusan, dan pemotongan riwayat. Koordinator yang seluruhnya disusupi dan menulis ulang SEMUA store dengan kunci baru tidak bisa dicegah di browser (butuh jangkar eksternal/backend).</p></div>';
     o += '<div class="sec"><h3>LATENSI (diukur, ms)</h3><p class="note">Self-test di worker (kripto & protokol):</p>' + latRows(r.latency, null) + '<p class="note">Live di aplikasi (RTT agen, siklus, provider):</p>' + latRows(core.lat.all(), null) + "</div>";
     return o;
@@ -919,9 +928,10 @@
   });
   setInterval(function () { if (core.ready) { renderMeta(); renderChip(); } }, 1000);
   /* v0.5.2: iOS Safari PWA setelah kembali dari background: timer bisa tertahan. Saat halaman terlihat lagi / pageshow / fokus: mark posisi segera + gambar ulang. Juga jam cadangan bila requestAnimationFrame tertahan. */
-  function wakeMarks() { if (!core.ready) return; raf = 0; if (core.hasOpenPositions()) core.markPositions({ fast: true }).catch(function () {}); renderHome(); renderSteps(); if (!$("sheet-root").hidden) drawSheet(); }
+  function wakeMarks() { if (!core.ready) return; raf = 0; core.syncAuditAll().catch(function () {}); if (core.hasOpenPositions()) core.markPositions({ fast: true }).catch(function () {}); renderHome(); renderSteps(); if (!$("sheet-root").hidden) drawSheet(); }
   document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") wakeMarks(); });
   window.addEventListener("pageshow", wakeMarks); window.addEventListener("focus", wakeMarks);
+  setInterval(function () { if (core.ready) core.syncAuditAll().catch(function () {}); }, 60000);   // v0.5.4: tarik event audit yang balasannya terlewat
   setInterval(function () { if (core.ready && core.hasOpenPositions() && Date.now() - (core.lastMarkDoneAt || 0) > 20000) core.markPositions({ fast: true }).catch(function () {}); }, 10000);
 
   /* ---------- Boot ---------- */

@@ -113,8 +113,10 @@ async function A6(L) {
   await t.run("Latensi ECDSA sign/verify terukur", async function () { const c = await makeChain("market", 1), kp = await I.newKey(); for (let i = 0; i < 100; i++) { const t0 = I.now(); const sg = await I.sign(kp.priv, { i: i }); lat.rec("ecdsa_sign", I.now() - t0); const t1 = I.now(); ok(await I.verifySig(kp.pub, { i: i }, sg), "verifikasi gagal"); lat.rec("ecdsa_verify", I.now() - t1); } return { detail: "100 sign + 100 verify" }; });
   await t.run("Rantai audit LIVE diverifikasi (tanda tangan, prev_hash, kunci, pencabutan, ekor)", async function () {
     const a = L.audit; if (!a || !a.events || !a.events.length) return { skip: "belum ada event audit live" };
-    const t0 = I.now(); const v = await I.verifyChain(a.events, a.keys, a.revoked, a.heads); lat.rec("chain_verify_total", I.now() - t0); lat.rec("chain_verify_per_event", (I.now() - t0) / a.events.length);
-    L._chain = v; ok(v.ok, "RANTAI PUTUS: " + v.breaks.slice(0, 3).map(function (b) { return b.agent + "#" + b.seq + " " + b.why; }).join("; ")); return { detail: v.checked + " event live, " + v.agents + " agen, tidak ada putus" }; });
+    const t0 = I.now(); const v = await I.verifyChain(a.events, a.keys, a.revoked, a.heads, a.anchors); lat.rec("chain_verify_total", I.now() - t0); lat.rec("chain_verify_per_event", (I.now() - t0) / a.events.length);
+    L._chain = v; ok(v.ok, "RANTAI PUTUS: " + v.breaks.slice(0, 3).map(function (b) { return b.agent + "#" + b.seq + " " + b.why; }).join("; "));
+    (a.archive || []).forEach(function (x) { ok(x.digestOk && x.count === x.expected, "ARSIP re-anchor tidak cocok (" + x.count + "/" + x.expected + ", digest " + (x.digestOk ? "ok" : "BEDA") + ")"); });
+    const na = (a.anchors || []).length; return { detail: v.checked + " event live, " + v.agents + " agen, tidak ada putus" + (na ? " · " + na + " RE-ANCHOR tercatat (arsip diverifikasi)" : "") }; });
   const r = finish("A6", tests); return r;
 }
 /* ---------- A7 ---------- */

@@ -10,7 +10,7 @@
     debate: { title: "Debate & Validation", role: "Mencari kontradiksi antar laporan" },
     report: { title: "Performance & Reporting", role: "Ringkasan hasil & pola kesalahan" },
   };
-  const VERSION = "0.5.3";
+  const VERSION = "0.5.4";
   const PR = function () { return root.D3PRESETS; };
   const TRADE_STORE = {}, STATE_KEY = {};
   PR().ALL.forEach(function (b) { TRADE_STORE[b] = "sim_trades_" + b; STATE_KEY[b] = "state:" + b; });
@@ -98,7 +98,12 @@
     const w = new Worker("agent-host.js", { name: name });
     w.onmessage = function (ev) {
       const m = ev.data || {}, p = self.calls.get(m.id);
-      if (!p) return;
+      if (!p) {
+        /* v0.5.4 (akar masalah rantai putus): balasan datang SETELAH call di-timeout (atau tab baru bangun dari suspend). Event audit di dalamnya sudah
+           ditandatangani worker dan seq-nya sudah maju: wajib tetap dicatat, kalau tidak rantai meloncat (338 -> 341). */
+        if (self.workers[name] === w && m.ok && m.result && typeof m.result === "object" && m.result.audit && m.result.audit.event_id) self.recordAudit(m.result.audit, m.result.auditMs);
+        return;
+      }
       self.calls.delete(m.id); clearTimeout(p.t);
       if (m.ok) p.res(m.result); else p.rej(new Error(m.error || "gagal"));
     };
@@ -123,10 +128,10 @@
     const self = this, id = ++this.n;
     const meta = this.agentMeta[name]; meta.calls++; meta.lastAt = Date.now();
     const lim = ms || this.settings.callTimeoutMs || 60000, w = this.workers[name], t0 = root.D3I.now();
-    if (this.stopped[name] && ["identity", "probe", "head", "ping", "config", "rotate"].indexOf(type) < 0 && !(name === "risk" && payload && payload.side === "SELL")) return Promise.reject(new Error(name + ": dihentikan pengguna (stop per-agen)"));
+    if (this.stopped[name] && ["identity", "probe", "head", "ping", "config", "rotate", "audit_since", "reanchor"].indexOf(type) < 0 && !(name === "risk" && payload && payload.side === "SELL")) return Promise.reject(new Error(name + ": dihentikan pengguna (stop per-agen)"));
     if (w._failed) { meta.errors++; return Promise.reject(new Error(name + ": " + w._failed)); }
     return new Promise(function (res, rej) {
-      const t = setTimeout(function () { self.calls.delete(id); meta.errors++; meta.state = "TIDAK TERSEDIA"; meta.lastError = name + ": timeout (> " + lim + " ms)"; rej(new Error(name + ": timeout")); }, lim);
+      const t = setTimeout(function () { self.calls.delete(id); meta.errors++; meta.state = "TIDAK TERSEDIA"; meta.lastError = name + ": timeout (> " + lim + " ms)"; if (type === "analyze" || type === "authorize") setTimeout(function () { self.syncAudit(name).catch(function () {}); }, 3000); rej(new Error(name + ": timeout")); }, lim);
       self.calls.set(id, { name: name, w: w, type: type, res: function (v) { self.lat.rec("rtt." + name + "." + type, root.D3I.now() - t0); if (v && typeof v === "object" && v.audit && v.audit.event_id) self.recordAudit(v.audit, v.auditMs); if (meta.state !== "BEKERJA") { meta.state = "SIAP"; meta.lastError = null; } res(v); }, rej: function (e) { meta.errors++; rej(e); }, t: t });
       w.postMessage({ id: id, type: type, payload: payload });
     });
@@ -990,6 +995,10 @@
     const self = this;
     (await D3DB.all("audit_events")).forEach(function (e) { const h = self.heads[e.agent_id]; if (!h || e.seq > h.seq) self.heads[e.agent_id] = { seq: e.seq, hash: e.hash }; });
     this.keyRegistry = await D3DB.all("agent_keys"); this.revoked = await D3DB.all("revocations");
+    this.anchors = (await D3DB.all("audit_anchors")).sort(function (a, b) { return a.at - b.at; });
+    this.anchors.forEach(function (a) { const h = self.heads[a.agent]; if (!h || a.lastSeq > h.seq) self.heads[a.agent] = { seq: a.lastSeq, hash: a.lastHash }; });   // arsip sudah ditulis tapi event 'reanchor' belum: lanjut dari ekor arsip
+    this.reanchored = [];
+    await this.recoverKnownGaps();
     this.cfgHistory = (await D3DB.all("config_history")).sort(function (a, b) { return a.ver - b.ver; });
     try { const h = JSON.parse(localStorage.getItem(HKEY) || "null"); if (h && h.reason) this.halt = h; } catch (e) { /* abaikan */ }
     try { this.stopped = JSON.parse(localStorage.getItem(STKEY) || "{}") || {}; } catch (e) { this.stopped = {}; }
@@ -998,17 +1007,111 @@
     await this.approveConfig("sesi dimulai", true);
     const ids = Object.keys(this.workers).filter(function (n) { return n !== "risk" || self.risk.ready; }).map(function (n) { return self.identify(n); });
     await Promise.race([Promise.all(ids), new Promise(function (r) { setTimeout(r, 1500); })]);
+    if (this.reanchored.length || this.anchors.some(function (a) { return !a.eventId; })) { await Promise.all(ids); await this.finishReanchors(); }
+  };
+  /* ---------- v0.5.4: RE-ANCHOR (pemulihan jujur untuk rantai yang putus karena bug balasan hilang v0.5.3) ----------
+     Hanya bila SEMUA temuan pada agen itu berupa 'urutan loncat' maju; isi/tanda tangan/kunci/waktu/prev_hash sah. Risk Guard TIDAK pernah di-re-anchor otomatis.
+     Langkah: (1) tulis jangkar 'pending' + salinan arsip; (2) pindahkan event lama ke audit_archive; (3) worker menandatangani event 'reanchor' yang menyambung ke ekor arsip.
+     Posisi, ledger, dan tiket tidak disentuh. Tidak ada event yang dibuang tanpa jejak: celah dicatat dengan jumlah event yang hilang. */
+  const REANCHOR_AGENTS = ["market", "scout", "smartmoney", "debate", "report"];
+  C.recoverKnownGaps = async function () {
+    const events = await D3DB.all("audit_events"); if (!events.length) return [];
+    const found = await root.D3I.scanKnownGap(events, this.keyRegistry, this.revoked, this.anchors, REANCHOR_AGENTS), self = this, done = [];
+    const skipped = (await root.D3I.scanKnownGap(events, this.keyRegistry, this.revoked, this.anchors, null)).filter(function (x) { return REANCHOR_AGENTS.indexOf(x.agent) < 0 || !x.eligible; });
+    skipped.forEach(function (x) { self.log("warn", "core", "Rantai audit " + x.agent + " putus tetapi BUKAN kasus bug yang dikenal (" + x.breaks.join(" | ").slice(0, 160) + "): TIDAK di-re-anchor otomatis"); });
+    for (const f of found.filter(function (x) { return x.eligible; })) {
+      const list = events.filter(function (e) { return e.agent_id === f.agent; }).sort(function (a, b) { return a.seq - b.seq; });
+      const anchor = { id: f.agent + ":" + Date.now(), agent: f.agent, at: Date.now(), version: VERSION, seg: this.anchors.filter(function (a) { return a.agent === f.agent; }).length + 1,
+        cause: "BUG_V053_BALASAN_HILANG", causeNote: "Event audit yang sudah ditandatangani worker tidak tercatat karena balasan datang setelah call timeout / tab suspend (v0.5.3). Tidak ada bukti perubahan isi atau tanda tangan; penyebab tidak bisa dibuktikan secara kriptografis, hanya konsisten dengan bug ini.",
+        gaps: f.gaps, missingTotal: f.missingTotal, archivedCount: list.length, firstSeq: f.firstSeq, lastSeq: f.lastSeq, lastHash: f.lastHash, archiveDigest: await root.D3I.archiveDigest(list), eventId: null, status: "pending" };
+      await D3DB.put("audit_anchors", anchor);
+      for (const e of list) await D3DB.put("audit_archive", Object.assign({}, e, { anchorId: anchor.id }));
+      const cnt = (await D3DB.all("audit_archive")).filter(function (e) { return e.anchorId === anchor.id; }).length;
+      if (cnt !== list.length) { this.log("error", "core", "Re-anchor " + f.agent + " DIBATALKAN: salinan arsip tidak lengkap (" + cnt + "/" + list.length + ")"); await D3DB.del("audit_anchors", anchor.id); continue; }
+      for (const e of list) await D3DB.del("audit_events", e.id);
+      this.heads[f.agent] = { seq: f.lastSeq, hash: f.lastHash }; this.anchors.push(anchor); done.push(anchor); this.reanchored.push(anchor);
+      this.log("warn", "core", "RE-ANCHOR " + f.agent + ": " + list.length + " event diarsipkan, celah " + f.gaps.map(function (g) { return g.from + "→" + g.to; }).join(", ") + " (" + f.missingTotal + " event hilang) dicatat; segmen baru dimulai");
+    }
+    return done;
+  };
+  C.finishReanchors = async function () {
+    const self = this;
+    for (const a of this.anchors.filter(function (x) { return !x.eventId && x.status === "pending"; })) {
+      try {
+        const r = await this.call(a.agent, "reanchor", { anchorId: a.id, agent: a.agent, cause: a.cause, gaps: a.gaps, missingTotal: a.missingTotal, archivedCount: a.archivedCount, firstSeq: a.firstSeq, lastSeq: a.lastSeq, lastHash: a.lastHash, archiveDigest: a.archiveDigest, version: VERSION }, 10000);
+        const ev = r && r.audit; if (!ev || ev.seq !== a.lastSeq + 1 || ev.prev_hash !== a.lastHash) throw new Error("event reanchor tidak menyambung ke ekor arsip");
+        a.eventId = ev.event_id; a.status = "done"; a.doneAt = Date.now(); await D3DB.put("audit_anchors", a);
+        this.log("warn", a.agent, "Event RE-ANCHOR bertanda tangan tercatat (seq " + ev.seq + "), tersambung ke arsip seq " + a.lastSeq);
+      } catch (e) { this.log("error", a.agent, "Event re-anchor gagal: " + e.message + " (dicoba lagi saat muat berikutnya)"); }
+    }
+    await this.flushAudit();
+    if (!this.reanchored.length && !this.anchors.some(function (x) { return x.status === "done" && x.doneAt && Date.now() - x.doneAt < 60000; })) return;
+    const r = await this.runIndependence("re-anchor");
+    /* Halt kritis yang disebabkan A6 (rantai putus) dicabut HANYA bila self-test ulang lulus semua kriteria; kegagalan lain tetap menahan trading. */
+    const noFail = !!(r && r.items && r.items.every(function (x) { return x.status !== "FAIL"; }));
+    if (noFail && this.halt && this.halt.mode === "CRITICAL" && /Self-test independensi GAGAL/.test(this.halt.reason) && /A6 \(/.test(this.halt.reason)) {
+      this.log("warn", "core", "Halt kritis akibat rantai audit dicabut: self-test ulang setelah re-anchor lulus semua kriteria. Halt sebelumnya: " + this.halt.reason.slice(0, 140));
+      this.halt = null; try { localStorage.removeItem(HKEY); } catch (e) { /* abaikan */ } this.emit("state");
+    }
+  };
+  C.archiveStatus = async function () {
+    const out = [], arch = (this.anchors || []).length ? await D3DB.all("audit_archive") : [];
+    for (const a of this.anchors || []) { const list = arch.filter(function (e) { return e.anchorId === a.id; }); out.push({ id: a.id, count: list.length, expected: a.archivedCount, digestOk: (await root.D3I.archiveDigest(list)) === a.archiveDigest }); }
+    return out;
   };
   C.identify = async function (name) {
     try { const r = await this.call(name, "identity", { sessionId: this.sessionId, head: this.heads[name] || null, configHash: this.curCfgHash }, 8000); this.identified = this.identified || {}; this.identified[name] = true; this.keyRegistry.push(r.key); await D3DB.put("agent_keys", Object.assign({ id: r.key.kid }, r.key)); return r; }
     catch (e) { this.log("warn", name, "Identitas kunci audit gagal: " + e.message); return null; }
   };
+  /* v0.5.4: pencatatan event audit TAHAN balasan hilang. Event diterima berurutan per agen (seq = ekor + 1); duplikat diabaikan; event yang melompat ditahan
+     lalu celahnya diambil dari cincin worker (audit_since). Bila celah memang tidak bisa diisi (cincin terlewati), event tetap disimpan APA ADANYA sehingga A6 jujur menandai putus. */
   C.recordAudit = function (ev, ms) {
     if (!ev || !ev.event_id) return;
-    this.heads[ev.agent_id] = { seq: ev.seq, hash: ev.hash }; if (ms != null) this.lat.rec("audit_event_sign_live", ms);
-    const p = D3DB.put("audit_events", Object.assign({ id: ev.agent_id + ":" + String(ev.seq).padStart(9, "0") + ":" + ev.event_id.slice(0, 8) }, ev)).catch(function () {});
-    this.auditWrites.push(p); if (this.auditWrites.length > 400) this.auditWrites.splice(0, 200);
+    if (ms != null) this.lat.rec("audit_event_sign_live", ms);
+    this.acceptAudit(ev);
   };
+  C.acceptAudit = function (ev, force) {
+    const a = ev.agent_id, h = this.heads[a] || { seq: 0, hash: "0" }; this.auditHold = this.auditHold || {};
+    if (ev.seq <= h.seq) return false;   // duplikat / sudah tercatat
+    if (ev.seq > h.seq + 1 && !force) { const hold = this.auditHold[a] || (this.auditHold[a] = {}); hold[ev.seq] = ev; const ks = Object.keys(hold); if (ks.length > 300) delete hold[ks[0]]; this.syncAudit(a).catch(function () {}); return false; }
+    this.heads[a] = { seq: ev.seq, hash: ev.hash }; this.persistAudit(ev);
+    const hold = this.auditHold[a];
+    if (hold) { delete hold[ev.seq]; let nx; while ((nx = hold[this.heads[a].seq + 1])) { delete hold[nx.seq]; this.heads[a] = { seq: nx.seq, hash: nx.hash }; this.persistAudit(nx); } Object.keys(hold).forEach(function (k) { if (Number(k) <= this.heads[a].seq) delete hold[k]; }, this); }
+    return true;
+  };
+  C.persistAudit = function (ev) {
+    const self = this, id = ev.agent_id + ":" + String(ev.seq).padStart(9, "0") + ":" + ev.event_id.slice(0, 8), rec = Object.assign({ id: id }, ev);
+    this.auditUnsaved = this.auditUnsaved || {};
+    const p = (async function () {
+      for (let i = 0; i < 3; i++) { try { await D3DB.put("audit_events", rec); delete self.auditUnsaved[id]; return true; } catch (e) { await new Promise(function (r) { setTimeout(r, 120 * (i + 1)); }); } }
+      self.auditUnsaved[id] = rec; self.log("error", "core", "Event audit " + ev.agent_id + "#" + ev.seq + " GAGAL disimpan ke IndexedDB (3x); ditahan di memori dan dicoba lagi");
+      return false;
+    })();
+    this.auditWrites.push(p); if (this.auditWrites.length > 400) this.auditWrites.splice(0, 200);
+    return p;
+  };
+  C.flushAudit = async function () {
+    const self = this; await Promise.all(this.auditWrites.splice(0));
+    const ids = Object.keys(this.auditUnsaved || {});
+    for (const id of ids) { try { await D3DB.put("audit_events", this.auditUnsaved[id]); delete this.auditUnsaved[id]; } catch (e) { /* tetap di memori */ } }
+  };
+  C.syncAudit = function (name) {
+    const self = this; this.auditSync = this.auditSync || {};
+    const run = (this.auditSync[name] || Promise.resolve()).then(async function () {
+      const w = self.workers[name]; if (!w || w._failed || !self.identified || !self.identified[name]) return 0;
+      const after = (self.heads[name] && self.heads[name].seq) || 0;
+      const r = await self.call(name, "audit_since", { after: after }, 8000); let n = 0;
+      (r && r.events || []).forEach(function (ev) { if (self.acceptAudit(ev)) n++; });
+      const hold = self.auditHold && self.auditHold[name];
+      if (hold && Object.keys(hold).length) { const cur = (self.heads[name] && self.heads[name].seq) || 0, rest = Object.keys(hold).map(Number).filter(function (k) { return k > cur; }).sort(function (x, y) { return x - y; });
+        if (rest.length) { self.log("warn", name, "Celah audit seq " + (cur + 1) + "–" + (rest[0] - 1) + " tidak bisa diisi dari worker (cincin terlewati); disimpan apa adanya, A6 akan menandai"); rest.forEach(function (k) { self.acceptAudit(hold[k], true); }); } }
+      if (n) self.log("info", name, "Sinkron audit: " + n + " event yang balasannya terlewat diambil dari worker (rantai tetap berurutan)");
+      return n;
+    });
+    this.auditSync[name] = run.catch(function () { return 0; });
+    return run;
+  };
+  C.syncAuditAll = function () { const self = this; return Promise.all(Object.keys(this.workers).map(function (n) { return self.syncAudit(n).catch(function () { return 0; }); })); };
   C.rotateKey = async function (name, revoke) {
     const r = await this.call(name, "rotate", null, 8000);
     this.recordAudit(r.event); this.keyRegistry.push(r.key); await D3DB.put("agent_keys", Object.assign({ id: r.key.kid }, r.key));
@@ -1068,11 +1171,16 @@
     const self = this, names = Object.keys(this.workers), probes = [], heads = {};
     for (const n of names) {
       try { probes.push(await this.call(n, "probe", null, 5000)); } catch (e) { probes.push(null); }
-      const busy = Array.from(this.calls.values()).some(function (p) { return p.name === n && p.type !== "head"; });
-      if (!busy) { try { const h = await this.call(n, "head", null, 5000); if (h && h.seq) heads[n] = { seq: h.seq, hash: h.hash }; } catch (e) { /* abaikan */ } }
+      await this.syncAudit(n).catch(function () { return 0; });   // v0.5.4: ambil event yang balasannya terlewat SEBELUM verifikasi
+      const busy = Array.from(this.calls.values()).some(function (p) { return p.name === n && p.type !== "head" && p.type !== "audit_since"; });
+      if (!busy) { try { const h = await this.call(n, "head", null, 5000); if (h && h.seq) { heads[n] = { seq: h.seq, hash: h.hash }; await this.syncAudit(n).catch(function () { return 0; }); } } catch (e) { /* abaikan */ } }
     }
-    await Promise.all(this.auditWrites.splice(0));
-    const events = await D3DB.all("audit_events"), perAgent = {}; events.forEach(function (e) { perAgent[e.agent_id] = (perAgent[e.agent_id] || 0) + 1; });
+    await this.flushAudit();
+    let events = await D3DB.all("audit_events");
+    const have = {}; events.forEach(function (e) { have[e.id] = 1; }); Object.keys(this.auditUnsaved || {}).forEach(function (id) { if (!have[id]) events.push(self.auditUnsaved[id]); });   // gagal simpan: pakai salinan memori, tetap diverifikasi
+    /* Verifikasi memakai awalan rantai sampai head yang dibaca worker (event yang lahir sesudahnya diverifikasi pada putaran berikutnya). Cek ekor tetap berlaku. */
+    events = events.filter(function (e) { return !heads[e.agent_id] || e.seq <= heads[e.agent_id].seq; });
+    const perAgent = {}; events.forEach(function (e) { perAgent[e.agent_id] = (perAgent[e.agent_id] || 0) + 1; });
     const recs = await D3DB.all("replay_inputs"), outcomes = {};
     recs.forEach(function (r) {
       const t = self.tokens.get(r.mint); r.priceNow = t && t.market && t.market.priceUsd || null;
@@ -1085,7 +1193,7 @@
     });
     const stores = ["audit_events", "commitments", "agent_keys", "config_history", "replay_inputs"];
     return { workers: probes, idb: { available: typeof indexedDB !== "undefined" || !!root.D3_MEMDB, open: true, stores: stores },
-      audit: { events: events, perAgent: perAgent, keys: this.keyRegistry.slice(), revoked: this.revoked.slice(), heads: heads },
+      audit: { events: events, perAgent: perAgent, keys: this.keyRegistry.slice(), revoked: this.revoked.slice(), heads: heads, anchors: (this.anchors || []).map(function (a) { return JSON.parse(JSON.stringify(a)); }), archive: await this.archiveStatus(), unsaved: Object.keys(this.auditUnsaved || {}).length },
       prov: this.recentProv.slice(-120), commits: Object.assign({}, this.commitChecks),
       config: this.session ? { live: JSON.parse(JSON.stringify(this.effectiveConfig())), snapshot: this.session.snap, approved: this.cfgHistory.map(function (h) { return h.hash; }), history: this.cfgHistory.map(function (h) { return { ver: h.ver, hash: h.hash, at: h.at, approvedBy: h.approvedBy }; }), session: { valid: this.session.valid, invalidReason: this.session.invalidReason } } : null,
       records: recs.slice(-150), outcomes: outcomes };
