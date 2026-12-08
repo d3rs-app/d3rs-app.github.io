@@ -10,7 +10,7 @@
     debate: { title: "Debate & Validation", role: "Mencari kontradiksi antar laporan" },
     report: { title: "Performance & Reporting", role: "Ringkasan hasil & pola kesalahan" },
   };
-  const VERSION = "0.5.4";
+  const VERSION = "0.5.5";
   const PR = function () { return root.D3PRESETS; };
   const TRADE_STORE = {}, STATE_KEY = {};
   PR().ALL.forEach(function (b) { TRADE_STORE[b] = "sim_trades_" + b; STATE_KEY[b] = "state:" + b; });

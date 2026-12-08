@@ -345,3 +345,11 @@ details { margin-top: 6px; } summary { cursor: pointer; color: var(--cyan); min-
 .pr-b .sub2.markage { white-space: normal; overflow: visible; text-overflow: clip; }
 
 #eq-books { font-size: 11px; opacity: 0.8; } #eq-books .ctl { color: #8d8778; }
+
+.botsech { margin-top: 16px; } .botsech > span:first-child { color: #d4af37; }
+.botpos { border: 1px dashed #3a3320; border-radius: 14px; padding: 4px 10px; }
+.botpos .bp-row { padding: 8px 0; border-top: 1px solid #1e1e1e; } .botpos .bp-row:first-child { border-top: 0; }
+.botpos .bp-h { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.botpos .bp-sym { font-weight: 700; } .botpos .bp-l { font-size: 12px; color: #b9b3a4; line-height: 1.5; }
+.botpos .bp-foot { font-size: 12px; color: #cfc8b6; margin-top: 6px; padding-top: 6px; border-top: 1px solid #1e1e1e; }
+.botpos .ro { font-size: 10px; border: 1px solid #3a3320; border-radius: 8px; padding: 1px 6px; color: #b9b3a4; margin-left: 6px; }

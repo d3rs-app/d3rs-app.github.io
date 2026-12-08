@@ -1,4 +1,4 @@
-/* D3RS v0.5.4 UI: satu layar + bottom sheet. PAPER MODE (HIGH-RISK FLIP, simulasi). Tidak ada kode wallet; Phantom tidak dimuat/dihubungkan. */
+/* D3RS v0.5.5 UI: satu layar + bottom sheet. PAPER MODE (HIGH-RISK FLIP, simulasi). Tidak ada kode wallet; Phantom tidak dimuat/dihubungkan. */
 (function () {
   "use strict";
   const DUMMY = {};
@@ -136,9 +136,52 @@
     $("home-closed").innerHTML = rows.length ? '<ul class="list pr-list">' + rows.map(function (r) { return closedRow(r.t, r.b); }).join("") + "</ul>" : '<p class="empty">Belum ada trade selesai.</p>';
     $("hc-note").textContent = rows.length ? rows.length + " terakhir · semua buku" : "";
     $("cand-note").textContent = tokenList("watch").length + " watchlist";
+    renderBotPositions();
+  }
+  /* v0.5.5 (t154u/t155u): Posisi Bot D3RS — posisi PAPER daemon di komputer Grok Bot, dibaca dari umpan ntfy. Hanya-baca, terpisah dari akun $1,000 pengguna (tidak dijumlahkan, tanpa tombol Jual). */
+  function solFmt(x, d) { return x == null || !isFinite(x) ? "DATA TIDAK TERSEDIA" : (x >= 0 ? "+" : "-") + Math.abs(x).toFixed(d == null ? 4 : d) + " SOL"; }
+  function solAbs(x, d) { return x == null || !isFinite(x) ? "DATA TIDAK TERSEDIA" : x.toFixed(d == null ? 4 : d) + " SOL"; }
+  function durTxt(sec) { if (sec == null) return "?"; if (sec < 60) return sec + " dtk"; if (sec < 3600) return Math.floor(sec / 60) + " mnt"; return (sec / 3600).toFixed(1) + " jam"; }
+  function exitPlanTxt(ep) {
+    if (!ep) return "rencana keluar: DATA TIDAK TERSEDIA";
+    const tp = (ep.tpLadder || []).map(function (t) { return t.mult + "x jual " + t.sellPct + "%" + (t.done ? " ✓" : ""); }).join(", ");
+    return "rencana keluar: SL " + ep.stopLossPct + "%" + (tp ? " · TP " + tp : "") + (ep.trailPct != null ? " · trailing " + ep.trailPct + "% (mulai +" + ep.trailStartPct + "%)" : "") + (ep.noProgress ? " · tanpa progres <+" + ep.noProgress.gain * 100 + "% dalam " + ep.noProgress.min + " mnt" : "") + (ep.timeStopMin ? " · time-stop " + ep.timeStopMin + " mnt" : "");
+  }
+  function renderBotPositions() {
+    const el = $("bot-positions"), note = $("bp-note");
+    if (!botFeed) { el.innerHTML = '<p class="empty">DATA TIDAK TERSEDIA (modul umpan bot tidak dimuat).</p>'; return; }
+    const s = botFeed.summary(), P = s.positions;
+    if (!s.configured) { el.innerHTML = '<p class="empty">DATA TIDAK TERSEDIA — umpan aktivitas bot belum dikonfigurasi.</p>'; return; }
+    if (!P) return;
+    let h = '<p class="bp-l">Posisi <b>bot</b> (paper) di komputer Grok Bot — hanya-baca, <b>terpisah</b> dari akun $1,000 Anda (tidak dijumlahkan ke total di atas).</p>';
+    if (s.error && !P.open.length && !P.closed.length) h += '<p class="err">Gagal mengambil umpan: ' + esc(s.error) + "</p>";
+    if (!P.open.length) h += '<p class="empty">Bot belum punya posisi terbuka.</p>';
+    P.open.forEach(function (p) {
+      const age = p.heldSec != null ? durTxt(p.heldSec) : "?";
+      const fresh = p.markAt == null ? '<span class="err">DATA TIDAK TERSEDIA (belum ada mark)</span>' : p.fresh ? "diperbarui " + p.ageSec + " dtk lalu" : '<span class="err">DATA TIDAK TERSEDIA (mark terakhir ' + durTxt(p.ageSec) + " lalu)</span>";
+      const pl = p.fresh && p.pnlSol != null ? '<b class="' + cls(p.pnlSol) + '">' + solFmt(p.pnlSol) + (p.pnlPct != null ? " (" + (p.pnlPct >= 0 ? "+" : "") + p.pnlPct.toFixed(2) + "%)" : "") + (p.pnlUsd != null ? " · " + sgn(p.pnlUsd) : "") + "</b>" : '<b class="flat">P/L: DATA TIDAK TERSEDIA</b>';
+      h += '<div class="bp-row"><div class="bp-h"><span class="bp-sym">' + esc(p.symbol) + '<span class="ro">BOT · PAPER</span></span>' + pl + "</div>" +
+        '<div class="bp-l">ukuran ' + solAbs(p.sizeSol) + (p.sizeUsd != null ? " (≈" + usd(p.sizeUsd) + " saat masuk)" : "") + " · masuk " + (p.openedAt ? hhmm(p.openedAt) : "?") + " · umur " + age + "</div>" +
+        '<div class="bp-l">harga masuk ' + (p.entryPriceUsd != null ? "$" + p.entryPriceUsd.toPrecision(5) : "DATA TIDAK TERSEDIA") + " · nilai mark kini " + (p.fresh && p.markValueSol != null ? solAbs(p.markValueSol) + " (kuotasi jual)" : "DATA TIDAK TERSEDIA") + " · " + fresh + "</div>" +
+        (p.partials && p.partials.length ? '<div class="bp-l">jual parsial: ' + p.partials.length + "× · terealisasi " + solFmt(p.realizedSol) + "</div>" : "") +
+        '<div class="bp-l">' + esc(exitPlanTxt(p.exitPlan)) + "</div></div>";
+    });
+    if (P.closed.length) {
+      h += '<div class="bp-foot"><b>Trade bot selesai terakhir</b></div>';
+      P.closed.slice(0, 5).forEach(function (c) {
+        h += '<div class="bp-row"><div class="bp-h"><span class="bp-sym">' + esc(c.symbol) + '<span class="ro">BOT · PAPER</span></span><b class="' + cls(c.pnlSol || 0) + '">' + solFmt(c.pnlSol) + (c.pnlPct != null ? " (" + (c.pnlPct >= 0 ? "+" : "") + c.pnlPct.toFixed(2) + "%)" : "") + (c.pnlUsd != null ? " · " + sgn(c.pnlUsd) : "") + "</b></div>" +
+          '<div class="bp-l">' + (c.openedAt ? hhmm(c.openedAt) : "?") + " → " + (c.closedAt ? hhmm(c.closedAt) : "?") + " · modal " + solAbs(c.costSol) + (c.proceedsSol != null ? " · hasil " + solAbs(c.proceedsSol) : "") + (c.reason ? " · " + esc(c.reason) : "") + "</div></div>";
+      });
+    }
+    const unreal = P.open.filter(function (p) { return p.fresh && p.pnlSol != null; }), unrealSol = unreal.reduce(function (x, p) { return x + p.pnlSol; }, 0), allFresh = unreal.length === P.open.length;
+    const rcls = cls(P.realizedSol || 0);
+    h += '<div class="bp-foot">Kas kering bot: <b>' + (P.dryCashSol != null ? solAbs(P.dryCashSol) : "DATA TIDAK TERSEDIA") + '</b> · P/L bot terealisasi (trade selesai di riwayat 12 jam): <b class="' + rcls + '">' + solFmt(P.realizedSol) + '</b>' +
+      (P.open.length ? ' · belum terealisasi: <b>' + (allFresh ? solFmt(unrealSol) : "DATA TIDAK TERSEDIA") + '</b>' : "") + '</div>';
+    el.innerHTML = h;
+    note.textContent = P.snapshotAt ? "snapshot bot " + ago(P.snapshotAt) : "tanpa snapshot (riwayat event)";
   }
   /* v0.5.3 (t149u/t150u): panel Bot D3RS (komputer Grok Bot) — hanya aktivitas NYATA dari umpan ntfy.sh. */
-  const botFeed = window.D3BotFeed ? window.D3BotFeed.create({ onUpdate: function () { renderBotPanel(); } }) : null;
+  const botFeed = window.D3BotFeed ? window.D3BotFeed.create({ onUpdate: function () { renderBotPanel(); renderBotPositions(); } }) : null;
   function renderBotPanel() {
     const st = $("bot-status"), ct = $("bot-counters"), ul = $("bot-events");
     if (!botFeed) { st.textContent = "Bot OFFLINE / data tidak tersedia (modul umpan tidak dimuat)"; st.className = "botstat off"; return; }
