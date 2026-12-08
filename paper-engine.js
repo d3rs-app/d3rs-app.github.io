@@ -47,7 +47,9 @@
     if (!this._rp || this._rp.n !== L.length) this._rp = root.D3L.replay(L);
     return this._rp;
   };
-  P.cash = function () { return this.replay().cash; };
+  P.ledgerCash = function () { return this.replay().cash; };
+  /* v0.5.3: kas yang boleh dipakai = kas ledger buku ini, dibatasi kas akun bersama $1,000 (sharedCash dipasang koordinator; Control tidak). */
+  P.cash = function () { const own = this.ledgerCash(); if (typeof this.sharedCash !== "function") return own; return Math.max(0, Math.min(own, this.sharedCash())); };
   P._append = function (e) { root.D3L.append(this.state.ledger, e); this._rp = null; this.state.cash = this.replay().cash; };
   P.equity = function () {
     const r = this.replay(), ps = this.state.positions; let e = r.cash;

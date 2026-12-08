@@ -10,7 +10,7 @@
     debate: { title: "Debate & Validation", role: "Mencari kontradiksi antar laporan" },
     report: { title: "Performance & Reporting", role: "Ringkasan hasil & pola kesalahan" },
   };
-  const VERSION = "0.5.2";
+  const VERSION = "0.5.3";
   const PR = function () { return root.D3PRESETS; };
   const TRADE_STORE = {}, STATE_KEY = {};
   PR().ALL.forEach(function (b) { TRADE_STORE[b] = "sim_trades_" + b; STATE_KEY[b] = "state:" + b; });
@@ -259,6 +259,17 @@
   };
   C.heldBy = function (mint) { const self = this; return this.books().filter(function (b) { return !!self.engines[b].state.positions[mint]; }); };
 
+  /* v0.5.3 (t151u, owner "Tetap 1k"): SATU akun paper $1,000 dipakai bersama oleh 6 buku profil + Manual. Buku Control TIDAK ikut (ditampilkan terpisah).
+     Akun = modal awal + jumlah (ekuitas buku − modal awal buku). Kas bersama = modal awal + jumlah (kas buku − modal awal buku). Ledger tiap buku tetap terpisah (integritas ledger per buku tidak berubah). */
+  C.accountBooks = function () { return this.books().filter(function (b) { return b !== "control"; }); };
+  C.accountStart = function () { return Number(this.settings.startBalance) || 1000; };
+  C.poolCash = function () { const self = this; let c = this.accountStart(); this.accountBooks().forEach(function (b) { const e = self.engines[b]; if (e) c += e.ledgerCash() - e.state.startBalance; }); return c; };
+  C.poolEquity = function () { const self = this; let c = this.accountStart(); this.accountBooks().forEach(function (b) { const e = self.engines[b]; if (e) c += e.equity() - e.state.startBalance; }); return c; };
+  C.attachSharedPool = function () {
+    const self = this;
+    this.accountBooks().forEach(function (b) { const e = self.engines[b]; if (e) e.sharedCash = function () { return self.poolCash(); }; });
+    if (this.engines.control) this.engines.control.sharedCash = null;
+  };
   C.makeEngine = function (book, preset, pub, state) {
     const self = this;
     return new D3PaperEngine({
@@ -286,6 +297,7 @@
       this.engines[b] = this.makeEngine(b, preset, pub, saved ? saved.state : undefined);
     }
     this.engine = this.engines[this.books()[0]];
+    this.attachSharedPool();
     try { const sl = JSON.parse(localStorage.getItem("d3rs.solUsdLast") || "null"); if (sl && sl.priceUsd > 0) this.solLast = sl; } catch (e) {}
     this.applyMinEntries();
     this.solTimer = setInterval(function () { self.refreshSol().catch(function () {}); }, 60000); if (this.solTimer.unref) this.solTimer.unref();
@@ -786,7 +798,7 @@
     const self = this;
     this.books().forEach(function (b) { const e = self.engines[b]; if (!e) return; const m = self.minEntryUsdFor(b); e.params.minEntryUsd = m == null ? 0 : m; e.params.minEntryUnknown = m == null; });
   };
-  C.manualCapUsd = function () { return this.engines.manual.equity() * (this.settings.maxPerTokenManualPct || 10) / 100; };
+  C.manualCapUsd = function () { return this.poolEquity() * (this.settings.maxPerTokenManualPct || 10) / 100; };
   C.manualBuy = async function (mint, amount, opts) {
     const eng = this.engines.manual, cash = eng.cash();
     const usd = amount && amount.usd > 0 ? Number(amount.usd) : amount && amount.pct > 0 ? cash * Number(amount.pct) / 100 : 0;

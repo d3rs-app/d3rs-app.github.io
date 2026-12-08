@@ -1,4 +1,4 @@
-/* D3RS v0.5.2 UI: satu layar + bottom sheet. PAPER MODE (HIGH-RISK FLIP, simulasi). Tidak ada kode wallet; Phantom tidak dimuat/dihubungkan. */
+/* D3RS v0.5.3 UI: satu layar + bottom sheet. PAPER MODE (HIGH-RISK FLIP, simulasi). Tidak ada kode wallet; Phantom tidak dimuat/dihubungkan. */
 (function () {
   "use strict";
   const DUMMY = {};
@@ -99,15 +99,66 @@
     const pump = pf ? " · pump.fun: " + (pf.state === "LIVE" ? "LIVE " + pf.counts.create + " baru/" + pf.counts.migrate + " lulus" : pf.state === "DIJEDA" || pf.state === "MENUNGGU" ? pf.state : "TIDAK TERSEDIA (" + (pf.error || "?") + ")") : "";
     el.textContent = a + pump;
   }
+  /* v0.5.3: TOTAL semua buku PAPER. Tiap buku (6 profil + Manual + Control) punya alokasi awal sendiri (mis. $1,000), jadi total = jumlah ekuitas kini (kas + nilai posisi ter-mark) vs jumlah alokasi awal. Tidak ada modal yang dihitung dua kali. */
+  function totalBooks() {
+    const rows = [];
+    core.accountBooks().forEach(function (b) {
+      const e = eng(b); if (!e) return;
+      const eq = e.equity(), start = e.state.startBalance;
+      let stale = false; const ps = e.state.positions; Object.keys(ps).forEach(function (m) { const p = ps[m]; if (!p.markAt || p.markOk === false || Date.now() - p.markAt > 30000) stale = true; });
+      rows.push({ b: b, name: bookName(b), eq: eq, start: start, pnl: eq - start, stale: stale, open: Object.keys(ps).length });
+    });
+    const start = core.accountStart(), eq = core.poolEquity();   // v0.5.3 t151u: SATU akun $1,000 bersama (profil + Manual), Control di luar
+    const ctl = eng("control") ? { eq: eng("control").equity(), start: eng("control").state.startBalance } : null;
+    return { rows: rows, ctl: ctl, eq: eq, start: start, pnl: eq - start, pct: start ? (eq - start) / start * 100 : null, stale: rows.some(function (r) { return r.stale; }), traded: rows.some(function (r) { return r.open || Math.abs(r.pnl) > 0.005; }) };
+  }
+  function totalCurve() {
+    const books = core.accountBooks().filter(function (b) { return !!eng(b); }), ev = [], base = core.accountStart();
+    books.forEach(function (b, i) { (eng(b).state.curve || []).forEach(function (p) { ev.push({ t: p.t, i: i, e: p.e }); }); });
+    ev.sort(function (x, y) { return x.t - y.t; });
+    const cur = books.map(function (b) { return eng(b).state.startBalance; }), out = [];
+    ev.forEach(function (x) { cur[x.i] = x.e; const sum = base + cur.reduce(function (s, v, i) { return s + (v - eng(books[i]).state.startBalance); }, 0); if (out.length && out[out.length - 1].t === x.t) out[out.length - 1].e = sum; else out.push({ t: x.t, e: sum, k: "mark" }); });
+    return out;
+  }
+  function totalStart() { return core.accountStart(); }
+  /* v0.5.3 (t145u–t148u): Home satu layar seperti versi lama — status, posisi terbuka, trade selesai, kandidat; detail lanjutan di <details>. Hanya tampilan. */
+  function renderAllInOne() {
+    const sl = $("status-line");
+    let seen = 0, passed = 0; const sc = eng(view).state.screen || { seen: 0, passed: 0 }; seen = sc.seen; passed = sc.passed;
+    const started = core.cycleN > 0 || core.tokens.size > 0 || core.books().some(function (k) { return eng(k).state.curve.length > 1; });
+    const state = core.busy ? "mencari koin" : core.running ? "berjalan · menunggu siklus berikutnya" : core.cycleN ? "dijeda" : "belum dimulai: tekan " + (started ? "Lanjutkan" : "Mulai") + " Simulasi";
+    sl.textContent = state + " · profil dipilih " + bookName(view) + " · dicek " + seen + " · lolos " + passed + (core.tokens.size ? " · token ditemukan " + core.tokens.size : "");
+    const o = openSection(core.books());
+    $("home-open").innerHTML = o.n ? o.h : '<p class="empty">Tidak ada posisi terbuka.</p>';
+    $("ho-note").textContent = o.n ? o.n + " posisi · semua buku" : "";
+    const rows = allClosed(core.books(), 5);
+    $("home-closed").innerHTML = rows.length ? '<ul class="list pr-list">' + rows.map(function (r) { return closedRow(r.t, r.b); }).join("") + "</ul>" : '<p class="empty">Belum ada trade selesai.</p>';
+    $("hc-note").textContent = rows.length ? rows.length + " terakhir · semua buku" : "";
+    $("cand-note").textContent = tokenList("watch").length + " watchlist";
+  }
+  /* v0.5.3 (t149u/t150u): panel Bot D3RS (komputer Grok Bot) — hanya aktivitas NYATA dari umpan ntfy.sh. */
+  const botFeed = window.D3BotFeed ? window.D3BotFeed.create({ onUpdate: function () { renderBotPanel(); } }) : null;
+  function renderBotPanel() {
+    const st = $("bot-status"), ct = $("bot-counters"), ul = $("bot-events");
+    if (!botFeed) { st.textContent = "Bot OFFLINE / data tidak tersedia (modul umpan tidak dimuat)"; st.className = "botstat off"; return; }
+    const s = botFeed.summary();
+    if (!s.configured) { st.textContent = "Bot OFFLINE / data tidak tersedia — umpan aktivitas bot belum dikonfigurasi"; st.className = "botstat off"; ct.textContent = ""; ul.innerHTML = ""; return; }
+    if (!s.online) { st.textContent = "Bot OFFLINE / data tidak tersedia" + (s.lastAt ? " · event terakhir " + ago(s.lastAt) : " · belum ada event dalam 2 jam") + (s.error ? " · gagal mengambil umpan: " + s.error : ""); st.className = "botstat off"; }
+    else { st.textContent = "Bot ONLINE · heartbeat " + ago(s.lastAt) + (s.error ? " · gagal mengambil umpan terakhir: " + s.error : ""); st.className = "botstat on"; }
+    ct.textContent = s.total ? (s.cumulative ? "Penghitung daemon (kumulatif sejak daemon mulai): " : "Event 2 jam terakhir: ") + "dicek " + s.dicek + " · lolos " + (s.lolos == null ? "tidak dilaporkan" : s.lolos) + " · entry " + s.entry : "";
+    ul.innerHTML = s.recent.map(function (e) { return '<li><span class="bt">' + hhmmss(e.at) + '</span><span class="bk">' + esc(e.kind) + "</span><span>" + esc(e.text) + "</span></li>"; }).join("");
+  }
   function renderHome() {
     if (!core.engine) return;
     renderSeg(); renderBanner(); renderChip();
     const e = eng(), st = e.stats(), dc = core.decisions();
-    setEquity(st.equity);
-    $("pnl-since").textContent = "PNL • " + esc(bookName(view)).toUpperCase() + " • SEJAK " + hhmm(st.startedAt);
+    const T = totalBooks();
+    setEquity(T.eq);
+    $("pnl-since").textContent = "1 AKUN PAPER " + usd(T.start, 0) + " • dipakai bersama semua profil + Manual";
+    $("eq-books").innerHTML = "P/L per buku: " + T.rows.map(function (r) { return esc(r.name) + ' <span class="' + (Math.abs(r.pnl) > 0.005 ? cls(r.pnl) : "") + '">' + (Math.abs(r.pnl) > 0.005 ? sgn(r.pnl) : "$0") + "</span>" + (r.stale ? ' <span class="err">harga?</span>' : ""); }).join(" · ") + (T.stale ? ' · <span class="err">ada posisi dengan harga tidak segar (DATA TIDAK TERSEDIA)</span>' : "") + (T.ctl ? ' · <span class="ctl">Control (terpisah, di luar akun) P/L ' + (Math.abs(T.ctl.eq - T.ctl.start) > 0.005 ? sgn(T.ctl.eq - T.ctl.start) : "$0") + "</span>" : "");
     const pp = $("pnl-pct");
     if (st.dailyLoss.hit) { pp.textContent = "DAILY LOSS LIMIT HIT"; pp.className = "pill down"; }
-    else if (st.status === "NO_TRADE") { pp.textContent = "NO TRADE"; pp.className = "pill flat"; } else { pp.textContent = pct(st.pnlPct); pp.className = "pill " + cls(st.pnlPct); }
+    else if (!T.traded) { pp.textContent = "NO TRADE"; pp.className = "pill flat"; } else { pp.textContent = pct(T.pct); pp.className = "pill " + cls(T.pnl); }
     const sol = core.sol && core.sol.priceUsd;
     $("pnl-sol").textContent = st.status === "NO_TRADE" ? "belum ada entri" : sol ? (st.pnl >= 0 ? "+" : "") + (st.pnl / sol).toFixed(3) + " SOL (ESTIMATE)" : "SOL: UNKNOWN";
     $("pnl-sol").className = "num sub " + (sol && st.status !== "NO_TRADE" ? cls(st.pnl) : "");
@@ -124,21 +175,20 @@
     $("q-scan").textContent = String(core.tokens.size);
     let open = 0; core.books().forEach(function (b) { open += Object.keys(eng(b).state.positions).length; });
     const ob = core.books().filter(function (b) { return b !== view && Object.keys(eng(b).state.positions).length; });
-    if (!Object.keys(eng(view).state.positions).length && ob.length) { $("eq-note").textContent += " · Posisi terbuka ada di buku lain: " + ob.map(function (b) { return bookName(b) + " (" + Object.keys(eng(b).state.positions).length + ")"; }).join(", ") + " — angka di atas hanya buku " + bookName(view); }
+    if (!Object.keys(eng(view).state.positions).length && ob.length) { $("eq-note").textContent += " · Posisi terbuka ada di buku lain: " + ob.map(function (b) { return bookName(b) + " (" + Object.keys(eng(b).state.positions).length + ")"; }).join(", ") ; }
     $("q-pos").textContent = String(open);
-    const cr = D3M.candles(e.state.curve);
-    $("chart-dd").textContent = "Max DD " + (st.maxDrawdownPct == null ? "—" : st.maxDrawdownPct.toFixed(2) + "%") + (chartMode() === "candle" && cr.candles.length ? " · candle " + bucketLabel(cr.bucketMs) + " · " + cr.candles.length : chartMode() === "line" ? " · garis" : "");
+    const tcv = totalCurve(), cr = D3M.candles(tcv);
+    let dd = null, pk = null; tcv.forEach(function (p) { pk = pk == null ? p.e : Math.max(pk, p.e); if (pk > 0) dd = Math.max(dd || 0, (pk - p.e) / pk * 100); });
+    $("chart-dd").textContent = "Grafik: 1 akun paper · Max DD " + (dd == null ? "—" : dd.toFixed(2) + "%") + (chartMode() === "candle" && cr.candles.length ? " · candle " + bucketLabel(cr.bucketMs) + " · " + cr.candles.length : chartMode() === "line" ? " · garis" : "");
     renderCurve(); renderRun(); renderMeta(); renderProg(); renderCmpMini(); renderDone(); renderTrades(); renderTape(); renderDot();
-    renderHero(st, e); renderTopTrades(); renderList(); renderViews(); renderBell();
+    renderAllInOne(); renderBotPanel(); renderHero(st, e, T); renderTopTrades(); renderList(); renderViews(); renderBell();
   }
   /* ---------- Tampilan baru (gaya aplikasi bersih): hero, Top Trades, tab, chip, baris token ---------- */
-  function renderHero(st, e) {
-    const cv = e.state.curve || [], now = Date.now(), el = $("chg24");
-    if (cv.length < 2 || st.status === "NO_TRADE" && cv.length < 3) { el.innerHTML = '<span class="flat">NO TRADE · belum ada perubahan</span>'; return; }
-    let ref = null; for (let i = 0; i < cv.length; i++) { if (cv[i].t >= now - 86400000) { ref = i ? cv[i - 1] : cv[0]; break; } }
-    if (!ref) ref = cv[cv.length - 1];
-    const full = cv[0].t <= now - 86400000, d = st.equity - ref.e, p = ref.e ? d / ref.e * 100 : null;
-    el.innerHTML = '<span class="' + cls(d) + '">' + (d >= 0 ? "▲ " : "▼ ") + usd(Math.abs(d)) + " (" + pct(p) + ")</span> <span class=\"sub\">" + (full ? "24 jam" : "sejak " + hhmm(cv[0].t) + " (riwayat < 24 jam)") + "</span>";
+  function renderHero(st, e, T) {
+    const cv = totalCurve(), el = $("chg24");
+    T = T || totalBooks();
+    if (!T.traded) { el.innerHTML = '<span class="flat">NO TRADE · belum ada perubahan (1 akun paper)</span>'; return; }
+    el.innerHTML = '<span class="' + cls(T.pnl) + '">' + (T.pnl >= 0 ? "▲ " : "▼ ") + usd(Math.abs(T.pnl)) + " (" + pct(T.pct) + ')</span> <span class="sub">total sejak modal awal ' + usd(T.start, 0) + (T.stale ? " · harga posisi tidak segar" : "") + "</span>";
   }
   function allOpen() { const o = []; core.books().forEach(function (b) { const ps = eng(b).state.positions; Object.keys(ps).forEach(function (m) { o.push({ p: ps[m], b: b }); }); }); return o; }
   function renderTopTrades() {
@@ -219,12 +269,12 @@
   }
   function bucketLabel(ms) { return ms == null ? "" : ms >= 3600000 ? ms / 3600000 + "j" : ms / 60000 + "m"; }
   function renderCurve() {
-    const e = eng(), svg = $("curve"), W = 360, H = 110;
+    const svg = $("curve"), W = 360, H = 110, TC = totalCurve(), TS = totalStart();
     $("chart-seg").innerHTML = chartSegInner();
-    const r = D3M.candles(e.state.curve);
-    if (!r.candles.length) { svg.innerHTML = '<text class="chart-empty" x="180" y="58" text-anchor="middle">NO TRADE · belum ada riwayat ekuitas untuk dibuat candle</text>'; return; }
+    const r = D3M.candles(TC);
+    if (!r.candles.length) { svg.innerHTML = '<text class="chart-empty" x="180" y="58" text-anchor="middle">NO TRADE · belum ada riwayat ekuitas akun untuk dibuat candle</text>'; return; }
     svg.dataset.mode = chartMode();
-    svg.innerHTML = chartMode() === "line" ? lineSvg(e.state.curve.map(function (p) { return { t: p.t, v: p.e }; }), W, H, e.state.startBalance, "g") : candleSvg(r.candles, W, H, e.state.startBalance);
+    svg.innerHTML = chartMode() === "line" ? lineSvg(TC.map(function (p) { return { t: p.t, v: p.e }; }), W, H, TS, "g") : candleSvg(r.candles, W, H, TS);
     svg.dataset.candles = String(r.candles.length);
   }
   function chartMode() { return core.settings.chartMode === "line" ? "line" : "candle"; }
@@ -317,9 +367,9 @@
     const v = p.qty * p.lastPrice, pl = v + (p.realizedProceeds || 0) - p.costUsd, cost = p.costUsd, pp = cost ? pl / cost * 100 : null;
     return '<li class="pr"><button class="row-btn pr-b" type="button" data-act="token" data-mint="' + esc(p.mint) + '">' + ico(p.mint, p.symbol, true) +
       '<span class="mid"><span class="sym">' + esc(p.symbol) + '<span class="tag b-' + b + '">' + esc(bookName(b)) + "</span>" + (p.manual && b !== "manual" ? '<span class="tag b-manual">MANUAL</span>' : "") + "</span>" + (nameOf(p.mint, p.name) ? '<span class="sub2 nm">' + esc(nameOf(p.mint, p.name)) + "</span>" : "") +
-      '<span class="sub2">' + price(p.fillPrice) + " → " + price(p.lastPrice) + '</span><span class="sub2">' + usd(p.costUsd) + " · " + qtyFmt(p.qty) + " token · MC " + big(mcOf(p.mint)) + '</span><span class="sub2">masuk ' + hhmmss(p.openedAt) + '</span><span class="chips">' + posStatus(p, b) + liveChip(p) + '</span><span class="sub2' + (markAgeText(p).bad ? " err" : "") + '">' + esc(markAgeText(p).text) + "</span></span>" +
+      '<span class="sub2">' + price(p.fillPrice) + " → " + price(p.lastPrice) + '</span><span class="sub2">' + usd(p.costUsd) + " · " + qtyFmt(p.qty) + " token · MC " + big(mcOf(p.mint)) + '</span><span class="sub2">masuk ' + hhmmss(p.openedAt) + '</span><span class="chips">' + posStatus(p, b) + liveChip(p) + '</span><span class="sub2 markage' + (markAgeText(p).bad ? " err" : "") + '">' + esc(markAgeText(p).text) + "</span></span>" +
       (markAgeText(p).bad ? '<span class="rr"><b class="flat">DATA TIDAK TERSEDIA</b><span class="lbl2">P/L tidak dihitung: harga tidak segar</span></span>' : '<span class="rr"><b class="' + cls(pl) + '">' + sgn(pl) + '</b><span class="' + cls(pl) + '">' + pct(pp, 1) + '</span><span class="lbl2">belum realisasi' + (p.realizedProceeds ? " + parsial" : "") + "</span></span>") + "</button>" +
-      (withClose ? '<button class="btn sm" type="button" data-act="close-pos" data-mint="' + esc(p.mint) + '" data-book="' + b + '">Tutup (simulasi)</button>' : "") + ext(p.mint, true) + "</li>";
+      (withClose ? '<button class="btn sm" type="button" data-act="close-pos" data-mint="' + esc(p.mint) + '" data-book="' + b + '">Jual</button>' : "") + ext(p.mint, true) + "</li>";
   }
   function closedRow(t, b) {
     const mult = t.costUsd > 0 ? t.proceedsUsd / t.costUsd : null, qty = t.entryFill > 0 ? t.costUsd / t.entryFill : null;
@@ -759,6 +809,7 @@
   }
 
   /* ---------- Events ---------- */
+  document.addEventListener("toggle", function (e) { if (e.target && e.target.id === "adv-detail" && e.target.open) renderCurve(); }, true);
   document.addEventListener("click", async function (e) {
     const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
     const act = b.dataset.act;
@@ -890,6 +941,7 @@
     setTimeout(function () { $("splash").hidden = true; }, 400);
     if (initErr) { toast("GROK CORE gagal dimulai: " + initErr.message, "bad"); $("core-meta").textContent = "Gagal dimulai: " + initErr.message; return; }
     renderHome(); renderSteps();
+    if (botFeed) botFeed.start();
     basket = parseBasket();
     if (basket) { if (basket.bad.length) toast(basket.bad.length + " alamat di tautan tidak sah dan diabaikan", "bad"); openSheet("basket"); basketCheck(); }   // v0.5.2: selalu jalan; bila Risk Guard belum siap, tiap token selesai cepat dengan alasan (tidak menggantung)
     if (!core.risk.ready) toast("Risk Guard TIDAK TERSEDIA: " + core.risk.error + ". Mode terdegradasi.", "bad");
@@ -902,6 +954,7 @@
     navigator.serviceWorker.addEventListener("controllerchange", function () { if (reloaded || !hadController) return; reloaded = true; location.reload(); });
   }
   window.D3RS = {
+    botFeed: botFeed,
     status: function () { return core.status(); },
     core: core,
     tryOpen: function (ticket, sig, quote) { return core.engine.open(ticket, sig, quote); },

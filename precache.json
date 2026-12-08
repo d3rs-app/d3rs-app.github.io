@@ -1,7 +1,7 @@
 [
   "./index.html",
   "./app.css",
-  "./app.js",
+  "./app.js",  "./bot-feed.js",
   "./strings.js",
   "./util.js",
   "./net.js",

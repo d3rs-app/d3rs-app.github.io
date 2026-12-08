@@ -12,7 +12,7 @@
   <meta name="format-detection" content="telephone=no">
   <meta name="description" content="D3RS: riset meme coin Solana & paper trading. SIMULASI, tanpa wallet, tanpa transaksi.">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https://cdn.dexscreener.com https://static.datapi.jup.ag; style-src 'self'; script-src 'self'; connect-src 'self' https://api.dexscreener.com https://api.geckoterminal.com https://api.rugcheck.xyz https://lite-api.jup.ag https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com wss://pumpportal.fun; manifest-src 'self'; worker-src 'self'; font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https://cdn.dexscreener.com https://static.datapi.jup.ag; style-src 'self'; script-src 'self'; connect-src 'self' https://api.dexscreener.com https://api.geckoterminal.com https://api.rugcheck.xyz https://lite-api.jup.ag https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com wss://pumpportal.fun https://ntfy.sh; manifest-src 'self'; worker-src 'self'; font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
   <title>D3RS</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
@@ -83,16 +83,33 @@
           <div class="hrow"><span class="paperpill">PAPER</span><span class="sub" id="pnl-since"></span></div>
           <button class="hero-btn" type="button" data-act="sheet" data-sheet="portfolio"><span class="equity num" id="equity">$0.00</span></button>
           <div class="chg" id="chg24"><span class="flat">—</span></div>
+          <div class="sub eqbooks" id="eq-books"></div>
           <div class="seg" id="seg-book" role="tablist" aria-label="Buku paper"></div>
           <button id="run-btn" class="run big" type="button" data-act="run" disabled>Mulai Simulasi</button>
         </section>
-        <div class="seg chart-seg" id="chart-seg" role="tablist" aria-label="Jenis grafik"></div>
-        <button class="chart" type="button" data-act="sheet" data-sheet="portfolio" aria-label="Kurva ekuitas"><svg id="curve" viewBox="0 0 360 110" preserveAspectRatio="none" aria-hidden="true"></svg><span class="chart-dd sub" id="chart-dd">Max DD 0.00%</span></button>
-        <div class="sech"><span>Top Trades</span><span class="sub" id="tt-note"></span></div>
-        <div id="toptrades" class="tt" aria-label="Top trades paper"></div>
+        <div class="statusline" id="status-line">—</div>
+        <section class="card botfeed" id="bot-panel" aria-label="Bot D3RS komputer Grok Bot">
+          <div class="card-h"><span>BOT D3RS (KOMPUTER GROK BOT)</span><span class="paperpill">PAPER</span></div>
+          <div id="bot-status" class="botstat">—</div>
+          <div id="bot-counters" class="sub"></div>
+          <ul id="bot-events" class="botlist"></ul>
+          <p class="sub botmate">Rekan (Mt5: QA saat diminta) — tidak berjalan terus-menerus</p>
+        </section>
+        <div class="sech"><span>Posisi terbuka</span><span class="sub" id="ho-note"></span></div>
+        <div id="home-open" class="flist"></div>
+        <div class="sech"><span>Trade selesai terakhir</span><span class="sub" id="hc-note"></span></div>
+        <div id="home-closed" class="flist"></div>
+        <div class="sech"><span>Kandidat</span><span class="sub" id="cand-note"></span></div>
         <div class="tabs" role="tablist" aria-label="Daftar"><button type="button" role="tab" data-act="tab" data-tab="watch" class="on">Watchlist</button><button type="button" role="tab" data-act="tab" data-tab="token">Token <span class="qn" id="q-scan">0</span></button><button type="button" role="tab" data-act="tab" data-tab="pos">Posisi <span class="qn" id="q-pos">0</span></button></div>
         <div id="chips" class="chips" role="group" aria-label="Filter"></div>
         <div id="list" class="flist"></div>
+        <details class="adv" id="adv-detail">
+          <summary>Detail (grafik ekuitas total, Top Trades)</summary>
+          <div class="seg chart-seg" id="chart-seg" role="tablist" aria-label="Jenis grafik"></div>
+        <button class="chart" type="button" data-act="sheet" data-sheet="portfolio" aria-label="Kurva ekuitas"><svg id="curve" viewBox="0 0 360 110" preserveAspectRatio="none" aria-hidden="true"></svg><span class="chart-dd sub" id="chart-dd">Max DD 0.00%</span></button>
+        <div class="sech"><span>Top Trades</span><span class="sub" id="tt-note"></span></div>
+        <div id="toptrades" class="tt" aria-label="Top trades paper"></div>
+        </details>
       </section>
       <section id="view-search" class="view" hidden>
         <h2 class="vt">Cari token</h2>
@@ -140,7 +157,7 @@
       </section>
       <section id="view-history" class="view" hidden><div id="history-body"></div></section>
       <section id="view-settings" class="view" hidden><div id="settings-body"></div></section>
-      <p class="foot">D3RS v0.5.2 · HIGH-RISK FLIP · PAPER MODE (SIMULASI). Harga nyata dari DexScreener, GeckoTerminal, RugCheck, Jupiter, PublicNode, pump.fun via PumpPortal. Bukan saran keuangan.</p>
+      <p class="foot">D3RS v0.5.3 · HIGH-RISK FLIP · PAPER MODE (SIMULASI). Harga nyata dari DexScreener, GeckoTerminal, RugCheck, Jupiter, PublicNode, pump.fun via PumpPortal. Bukan saran keuangan.</p>
     </main>
     <nav class="tabbar" aria-label="Navigasi utama">
       <button type="button" data-act="nav" data-view="home" class="on" aria-label="Home"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11 12 4l8.5 7"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg><span>Home</span></button>
@@ -174,6 +191,7 @@
   <script src="store.js"></script>
   <script src="pumpfeed.js"></script>
   <script src="core-coordinator.js"></script>
+  <script src="bot-feed.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
